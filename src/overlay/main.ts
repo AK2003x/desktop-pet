@@ -559,7 +559,7 @@ function frame(t: number): void {
   const key = renderKey(
     pets,
     frames,
-    `${renderer.width}x${renderer.height}|${hoverKey}|${timer ?? ''}|${particles.length ? t : ''}|${sleeping ? Math.floor(t / 100) : ''}`,
+    `${renderer.width}x${renderer.height}|${pets.some((p) => p.state === 'throw') ? t : ''}|${hoverKey}|${timer ?? ''}|${particles.length ? t : ''}|${sleeping ? Math.floor(t / 100) : ''}`,
   );
   if (key === lastRenderKey) return;
   lastRenderKey = key;

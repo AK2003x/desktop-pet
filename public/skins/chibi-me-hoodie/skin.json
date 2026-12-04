@@ -77,6 +77,12 @@
       "row": 13,
       "frames": 2,
       "fps": 1.5
+    },
+    "throw": {
+      "row": 14,
+      "frames": 4,
+      "fps": 6,
+      "loop": false
     }
   }
 }

@@ -1,4 +1,4 @@
-import type { Pet } from '../engine/pet';
+import type { Pet, Rope } from '../engine/pet';
 import { currentFrame, pickSkin, type LoadedSkin } from './skins';
 
 export interface Particle {
@@ -48,6 +48,7 @@ export class Renderer {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.imageSmoothingEnabled = false;
 
+    for (const pet of pets) if (pet.rope) this.drawRope(pet, pet.rope);
     for (const pet of pets) {
       const skin = pickSkin(skins, pet.skin);
       if (skin) this.drawPet(pet, skin, sizeMul);
@@ -78,6 +79,33 @@ export class Renderer {
     }
     ctx.drawImage(skin.image, f.col * m.frameWidth, f.row * m.frameHeight, m.frameWidth, m.frameHeight, x, y, w, h);
     ctx.restore();
+  }
+
+  /** Rope and three-pronged hook, flying from the pet's hands up to the window's top edge. */
+  private drawRope(pet: Pet, rope: Rope): void {
+    const { ctx } = this;
+    const hand = pet.y - pet.height * 0.35;
+    const top = Math.max(6, rope.top);
+    const head = hand + (top - hand) * rope.progress;
+    // A little sideways swing while the hook is in the air.
+    const x = rope.x + Math.sin(rope.progress * Math.PI) * 18 * -pet.facing;
+    const tail = rope.progress < 1 ? hand : rope.bottom;
+    const path = () => {
+      ctx.beginPath();
+      ctx.moveTo(rope.x, tail);
+      ctx.lineTo(x, head);
+      ctx.moveTo(x - 8, head + 7);
+      ctx.quadraticCurveTo(x - 8, head - 5, x, head);
+      ctx.quadraticCurveTo(x + 8, head - 5, x + 8, head + 7);
+    };
+    ctx.lineCap = 'round';
+    // Dark edge under a light core, so it shows on any wallpaper.
+    for (const [color, width] of [['#1d1b22', 5], ['#d9b46f', 2]] as const) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      path();
+      ctx.stroke();
+    }
   }
 
   private pixelShape(shape: string[], x: number, y: number, size: number, color: string, alpha: number): void {

@@ -22,6 +22,7 @@ const FALLBACKS: Record<string, string[]> = {
   run: ['walk'],
   chase: ['run', 'walk'],
   walk: [],
+  throw: ['happy'],
   climb: ['walk'],
   cling: ['climb', 'sit'],
   sit: [],

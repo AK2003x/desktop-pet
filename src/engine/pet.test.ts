@@ -402,20 +402,57 @@ describe('Pet climbing towards the cursor', () => {
   });
 });
 
-describe('Pet climbing from further below', () => {
-  it('leaps up to a window that ends above it, then gets on top', () => {
-    const windows = [{ id: 7, x: 400, y: 150, width: 300, height: 300 }];
+describe('Pet grappling up to a floating window', () => {
+  const FLOATING = { id: 7, x: 400, y: 150, width: 300, height: 300 };
+
+  function setup() {
+    const windows = [FLOATING];
     const w = world({ windows, surfaces: computeSurfaces(windows, W, H, 96), cursor: { x: 550, y: 400 }, cursorMode: 'always' });
     const p = makePet(150, H - 1);
     run(p, world(), 0.2);
     p.setState('idle');
-    const seen = new Set<string>();
-    for (let t = 0; t < 12 && p.surfaceId !== 7; t += 1 / 60) {
-      p.update(1 / 60, w);
-      seen.add(p.animation);
-    }
+    for (let t = 0; t < 12 && p.state !== 'throw'; t += 1 / 60) p.update(1 / 60, w);
+    return { p, w };
+  }
+
+  it('throws a hook up to the top of the window while staying on the ground', () => {
+    const { p, w } = setup();
+    expect(p.state).toBe('throw');
+    const first = p.rope!;
+    expect(first.top).toBe(FLOATING.y);
+    run(p, w, 0.3);
+    expect(p.y).toBe(H);
+    expect(p.rope!.progress).toBeGreaterThan(first.progress);
+  });
+
+  it('then climbs the rope and gets on top, putting the hook away', () => {
+    const { p, w } = setup();
+    run(p, w, 1);
+    expect(p.state).toBe('climb');
+    expect(p.rope!.progress).toBe(1);
+    expect(p.y).toBeLessThan(H);
+    for (let t = 0; t < 12 && p.surfaceId !== 7; t += 1 / 60) p.update(1 / 60, w);
     expect(p.surfaceId).toBe(7);
-    expect(seen).toContain('fall');
-    expect(seen).toContain('climb');
+    expect(p.y).toBe(FLOATING.y);
+    expect(p.rope).toBeNull();
+  });
+
+  it('gives up the throw if the cursor leaves the window', () => {
+    const { p, w } = setup();
+    w.cursor = { x: 900, y: 400 };
+    p.update(1 / 60, w);
+    expect(p.state).toBe('fall');
+    expect(p.rope).toBeNull();
+  });
+
+  it('needs no hook for a window that reaches the floor', () => {
+    const windows = [{ id: 7, x: 400, y: 200, width: 300, height: 500 }];
+    const w = world({ windows, surfaces: computeSurfaces(windows, W, H, 96), cursor: { x: 550, y: 260 }, cursorMode: 'always' });
+    const p = makePet(150, H - 1);
+    run(p, world(), 0.2);
+    p.setState('idle');
+    for (let t = 0; t < 12 && p.state !== 'climb'; t += 1 / 60) p.update(1 / 60, w);
+    expect(p.state).toBe('climb');
+    expect(p.rope).toBeNull();
   });
 });

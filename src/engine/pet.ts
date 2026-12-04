@@ -23,6 +23,7 @@ export type PetState =
   | 'dragged'
   | 'land'
   | 'chase'
+  | 'throw'
   | 'climb'
   | 'cling'
   | 'pet'
@@ -31,6 +32,14 @@ export type PetState =
   | 'sad';
 
 export type PetEffect = 'hearts' | 'food' | 'notes';
+
+/** A grappling hook's rope: it hangs from `top`; progress is how far the hook has flown. */
+export interface Rope {
+  x: number;
+  top: number;
+  bottom: number;
+  progress: number;
+}
 
 export interface World {
   width: number;
@@ -76,8 +85,8 @@ export const PHYSICS = {
   hardLanding: 550,
   dropChance: 0.35,
   climbSpeed: 120,
-  /** Speed of the leap up to a window that ends above the pet. */
-  leapSpeed: 520,
+  /** Seconds the grappling hook takes to reach the window. */
+  hookFlight: 0.45,
   exitChance: 0.5,
 } as const;
 
@@ -90,6 +99,7 @@ const DURATIONS: Partial<Record<PetState, [number, number]>> = {
   sad: [3, 5],
   chase: [6, 10],
   land: [0.35, 0.35],
+  throw: [0.7, 0.7],
   pet: [1.6, 1.6],
   eat: [2.6, 2.6],
   happy: [1.8, 2.4],
@@ -145,8 +155,7 @@ export class Pet {
   chaseTarget: string | null = null;
   greetCooldown = 8;
   /** The window side being climbed; offset is feet minus window top, from is where it started. */
-  private climbing: { id: number; side: Side; offset: number; from: number } | null = null;
-  private leaping = false;
+  private climbing: { id: number; side: Side; offset: number; from: number; top: number; hook: boolean } | null = null;
   private nudgeCooldown = 0;
   private nagCooldown = 20;
 
@@ -186,8 +195,15 @@ export class Pet {
 
   /** Animation name to play; skins fall back through resolveAnimation(). */
   get animation(): string {
-    if (this.state === 'climb' && this.leaping) return 'fall';
     return this.state === 'chase' ? 'run' : this.state;
+  }
+
+  /** The grappling hook to draw, while one is in use. */
+  get rope(): Rope | null {
+    const g = this.climbing;
+    if (!g?.hook || (this.state !== 'throw' && this.state !== 'climb' && this.state !== 'cling')) return null;
+    const progress = this.state === 'throw' ? Math.min(1, this.stateTime / PHYSICS.hookFlight) : 1;
+    return { x: this.x + this.facing * this.width * 0.2, top: g.top, bottom: g.from, progress };
   }
 
   get grounded(): boolean {
@@ -229,7 +245,7 @@ export class Pet {
       this.updateAir(dt, w);
       return;
     }
-    if (this.state === 'climb' || this.state === 'cling') {
+    if (this.state === 'throw' || this.state === 'climb' || this.state === 'cling') {
       this.updateClimb(dt, w);
       return;
     }
@@ -443,11 +459,13 @@ export class Pet {
     const { x, facing } = this.climbX(win, side, w);
     const speed = PHYSICS.runSpeed * w.speed;
     if (Math.abs(x - this.x) <= Math.max(4, speed * dt)) {
-      this.climbing = { id: win.id, side, offset: this.y - win.y, from: this.y };
+      // A window that ends above the pet's reach needs a grappling hook.
+      const hook = win.y + win.height < this.y - this.height * 0.5;
+      this.climbing = { id: win.id, side, offset: this.y - win.y, from: this.y, top: win.y, hook };
       this.x = x;
       this.facing = facing;
       this.surfaceId = null;
-      this.setState('climb', w.rng);
+      this.setState(hook ? 'throw' : 'climb', w.rng);
       return;
     }
     this.facing = x > this.x ? 1 : -1;
@@ -472,7 +490,7 @@ export class Pet {
       c.x <= win.x + win.width + pad &&
       // The cursor has not come back down to where the climb started.
       c.y < grip.from - this.height * 0.5 &&
-      this.stateTime < this.stateDuration;
+      (this.state !== 'cling' || this.stateTime < this.stateDuration);
     if (!grip || !win || !wanted) {
       this.drop();
       return;
@@ -481,14 +499,18 @@ export class Pet {
     this.x = at.x;
     this.facing = at.facing;
     this.y = win.y + grip.offset;
+    grip.top = win.y;
+
+    // Stay on the ground until the hook has caught.
+    if (this.state === 'throw') {
+      if (this.stateTime >= this.stateDuration) this.setState('climb', w.rng);
+      return;
+    }
 
     // As high as the window's top, or as high as the pet still fits on screen.
     const goal = Math.max(win.y, this.height);
-    this.leaping = this.state === 'climb' && this.y > win.y + win.height;
-    if (this.state === 'climb') {
-      const speed = (this.leaping ? PHYSICS.leapSpeed : PHYSICS.climbSpeed) * w.speed;
-      this.y = Math.max(goal, this.y - speed * dt);
-    } else this.y = goal;
+    if (this.state === 'climb') this.y = Math.max(goal, this.y - PHYSICS.climbSpeed * w.speed * dt);
+    else this.y = goal;
     grip.offset = this.y - win.y;
     if (this.state === 'climb' && this.y <= goal) this.finishClimb(w, win, grip.side);
   }

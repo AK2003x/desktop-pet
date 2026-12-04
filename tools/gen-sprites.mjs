@@ -692,6 +692,9 @@ function drawSideArm(f, p, kind, T) {
     // both hands on a wall to the right, one reaching higher than the other
     reachA: { sleeve: [[17, T], [18, T], [19, T - 1]], skin: [[20, T - 2], [21, T - 3], [22, T - 4], [23, T - 4], [18, T + 2], [19, T + 2], [20, T + 2], [21, T + 2], [22, T + 2]] },
     reachB: { sleeve: [[17, T], [18, T], [19, T]], skin: [[20, T], [21, T], [22, T], [23, T], [18, T + 2], [19, T + 3], [20, T + 3], [21, T + 3], [22, T + 3]] },
+    // arm swung back, then flung up and forward
+    windUp: { sleeve: [[15, T], [14, T], [13, T]], skin: [[12, T], [11, T], [10, T - 1], [9, T - 1], [9, T - 2]] },
+    toss: { sleeve: [[16, T], [17, T - 1], [18, T - 1]], skin: [[19, T - 2], [20, T - 3], [21, T - 3], [22, T - 4], [23, T - 5], [24, T - 6], [25, T - 6]] },
     run: { sleeve: [[15, T], [16, T], [17, T]], skin: [[18, T + 1], [19, T + 1], [19, T + 2], [20, T + 2], [20, T + 1]] },
   }[kind];
   put(arms.sleeve, p.shirt);
@@ -863,6 +866,17 @@ const ANIMATIONS = [
     frames: [
       { view: 'side', legs: 'strideA', arm: 'reachA' },
       { view: 'side', legs: 'strideA', arm: 'reachA', dy: 1 },
+    ],
+  },
+  {
+    name: 'throw',
+    fps: 6,
+    loop: false,
+    frames: [
+      { view: 'side', legs: 'strideB', arm: 'windUp', eyes: 'determined' },
+      { view: 'side', legs: 'strideB', arm: 'windUp', dy: 1, eyes: 'determined' },
+      { view: 'side', legs: 'strideA', arm: 'toss', lean: 1, eyes: 'determined', mouth: 'open' },
+      { view: 'side', legs: 'strideA', arm: 'reachA', eyes: 'determined' },
     ],
   },
 ];
