@@ -1,0 +1,72 @@
+{
+  "id": "chibi-me-hoodie",
+  "name": "Chibi Me (green hoodie)",
+  "author": "desktop-pet generator",
+  "image": "sprite.png",
+  "frameWidth": 32,
+  "frameHeight": 32,
+  "scale": 3,
+  "animations": {
+    "idle": {
+      "row": 0,
+      "frames": 4,
+      "fps": 2.5
+    },
+    "walk": {
+      "row": 1,
+      "frames": 4,
+      "fps": 8
+    },
+    "run": {
+      "row": 2,
+      "frames": 4,
+      "fps": 12
+    },
+    "sit": {
+      "row": 3,
+      "frames": 4,
+      "fps": 2
+    },
+    "sleep": {
+      "row": 4,
+      "frames": 2,
+      "fps": 1.2
+    },
+    "fall": {
+      "row": 5,
+      "frames": 2,
+      "fps": 6
+    },
+    "dragged": {
+      "row": 6,
+      "frames": 2,
+      "fps": 4
+    },
+    "land": {
+      "row": 7,
+      "frames": 2,
+      "fps": 6,
+      "loop": false
+    },
+    "happy": {
+      "row": 8,
+      "frames": 4,
+      "fps": 6
+    },
+    "sad": {
+      "row": 9,
+      "frames": 2,
+      "fps": 1.5
+    },
+    "eat": {
+      "row": 10,
+      "frames": 4,
+      "fps": 3
+    },
+    "pet": {
+      "row": 11,
+      "frames": 2,
+      "fps": 3
+    }
+  }
+}

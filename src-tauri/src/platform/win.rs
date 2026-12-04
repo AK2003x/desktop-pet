@@ -1,0 +1,110 @@
+use std::ffi::c_void;
+use std::mem::{size_of, zeroed};
+
+use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT, TRUE};
+use windows_sys::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetClassNameW, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW,
+};
+
+use super::WinRect;
+
+struct Ctx {
+    pid: u32,
+    origin_x: f64,
+    origin_y: f64,
+    scale: f64,
+    out: Vec<WinRect>,
+}
+
+const IGNORED_CLASSES: &[&str] = &[
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "Windows.UI.Core.CoreWindow",
+];
+
+unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = &mut *(lparam as *mut Ctx);
+
+    if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+        return TRUE;
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == ctx.pid {
+        return TRUE;
+    }
+    let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+    if ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0 {
+        return TRUE;
+    }
+    if GetWindowTextLengthW(hwnd) == 0 {
+        return TRUE;
+    }
+    // UWP apps and windows on other virtual desktops are "cloaked": visible but not shown.
+    let mut cloaked: u32 = 0;
+    if DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_CLOAKED as _,
+        &mut cloaked as *mut u32 as *mut c_void,
+        size_of::<u32>() as u32,
+    ) == 0
+        && cloaked != 0
+    {
+        return TRUE;
+    }
+    let mut class = [0u16; 128];
+    let len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+    if len > 0 {
+        let name = String::from_utf16_lossy(&class[..len as usize]);
+        if IGNORED_CLASSES.contains(&name.as_str()) {
+            return TRUE;
+        }
+    }
+
+    // Extended frame bounds exclude the invisible resize border around Win10/11 windows.
+    let mut r: RECT = zeroed();
+    let have_frame = DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_EXTENDED_FRAME_BOUNDS as _,
+        &mut r as *mut RECT as *mut c_void,
+        size_of::<RECT>() as u32,
+    ) == 0;
+    if !have_frame && GetWindowRect(hwnd, &mut r) == 0 {
+        return TRUE;
+    }
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    if w < 80 || h < 40 {
+        return TRUE;
+    }
+
+    ctx.out.push(WinRect {
+        id: hwnd as usize as u64,
+        x: (r.left as f64 - ctx.origin_x) / ctx.scale,
+        y: (r.top as f64 - ctx.origin_y) / ctx.scale,
+        width: w as f64 / ctx.scale,
+        height: h as f64 / ctx.scale,
+    });
+    TRUE
+}
+
+/// Visible top-level windows in z-order (topmost first), excluding our own.
+pub fn list_windows(origin_x: f64, origin_y: f64, scale: f64) -> Vec<WinRect> {
+    let mut ctx = Ctx {
+        pid: std::process::id(),
+        origin_x,
+        origin_y,
+        scale,
+        out: Vec::new(),
+    };
+    unsafe {
+        EnumWindows(Some(enum_proc), &mut ctx as *mut Ctx as LPARAM);
+    }
+    ctx.out
+}

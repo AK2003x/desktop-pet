@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Desktop Pet – Settings</title>
+    <link rel="stylesheet" href="/src/settings/settings.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Desktop Pet</h1>
+        <span id="saved" class="saved" aria-live="polite"></span>
+      </header>
+
+      <section>
+        <h2>Pets</h2>
+        <div id="pets"></div>
+        <div class="row">
+          <button id="add-pet" type="button">Add pet</button>
+          <button id="open-skins" type="button" class="secondary">Open custom skins folder</button>
+        </div>
+        <p class="hint">
+          Custom skins: put a folder with <code>skin.json</code> + <code>sprite.png</code> in the skins folder, then
+          restart the app. See <code>docs/skins.md</code>.
+        </p>
+      </section>
+
+      <section>
+        <h2>Behaviour</h2>
+        <label class="field">
+          <span>Size <output id="size-out"></output></span>
+          <input id="size" type="range" min="0.5" max="3" step="0.25" />
+        </label>
+        <label class="field">
+          <span>Speed <output id="speed-out"></output></span>
+          <input id="speed" type="range" min="0.25" max="3" step="0.25" />
+        </label>
+        <label class="field">
+          <span>Follow the mouse cursor</span>
+          <select id="cursorMode">
+            <option value="off">Never</option>
+            <option value="sometimes">Sometimes</option>
+            <option value="always">Always</option>
+          </select>
+        </label>
+        <label class="check"><input id="sitOnWindows" type="checkbox" /> Climb on and sit on top of other windows</label>
+        <div class="row">
+          <button id="next-monitor" type="button" class="secondary">Move to next display</button>
+        </div>
+      </section>
+
+      <section>
+        <h2>Needs</h2>
+        <label class="check"><input id="needsEnabled" type="checkbox" /> Pets get hungry, tired and bored</label>
+        <label class="field">
+          <span>Drain speed <output id="needsRate-out"></output></span>
+          <input id="needsRate" type="range" min="0.25" max="4" step="0.25" />
+        </label>
+        <div class="row">
+          <button data-action="feed" type="button" class="secondary">Feed all</button>
+          <button data-action="play" type="button" class="secondary">Play with all</button>
+        </div>
+      </section>
+
+      <section>
+        <h2>Reminders</h2>
+        <div class="reminder">
+          <label class="check"><input id="break-enabled" type="checkbox" /> Break reminder every</label>
+          <input id="break-interval" type="number" min="1" max="600" /> min
+        </div>
+        <div class="reminder">
+          <label class="check"><input id="water-enabled" type="checkbox" /> Water reminder every</label>
+          <input id="water-interval" type="number" min="1" max="600" /> min
+        </div>
+        <div class="reminder">
+          <span>Pomodoro: focus</span>
+          <input id="pomodoro-work" type="number" min="1" max="180" /> min, break
+          <input id="pomodoro-break" type="number" min="1" max="60" /> min
+        </div>
+        <label class="check"><input id="notifications" type="checkbox" /> Also show system notifications</label>
+        <div class="row">
+          <button data-action="pomodoro" type="button" class="secondary">Start / stop Pomodoro</button>
+        </div>
+      </section>
+
+      <section>
+        <h2>System</h2>
+        <label class="check"><input id="autostart" type="checkbox" /> Launch when I log in</label>
+        <p id="autostart-note" class="hint"></p>
+      </section>
+
+      <footer>Desktop Pet v0.1.0 · Tip: right-click a pet for its menu, drag to pick it up, click to pet it.</footer>
+    </main>
+    <script type="module" src="/src/settings/main.ts"></script>
+  </body>
+</html>

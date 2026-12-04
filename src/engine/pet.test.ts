@@ -1,0 +1,215 @@
+import { describe, expect, it } from 'vitest';
+import { Pet, PHYSICS, type World } from './pet';
+import { computeSurfaces, floorSurface, type Surface } from './surfaces';
+
+const W = 1000;
+const H = 700;
+
+function seq(...values: number[]): () => number {
+  let i = 0;
+  return () => values[i++ % values.length];
+}
+
+function world(over: Partial<World> = {}): World {
+  return {
+    width: W,
+    height: H,
+    surfaces: [floorSurface(W, H)],
+    cursor: null,
+    cursorMode: 'off',
+    speed: 1,
+    needsEnabled: false,
+    needsRate: 1,
+    rng: seq(0.5),
+    ...over,
+  };
+}
+
+function makePet(x = 500, y = 100): Pet {
+  return new Pet({ id: 'p', name: 'Test', skin: 's', x, y, width: 96, height: 96 });
+}
+
+function run(p: Pet, w: World, seconds: number, step = 1 / 60) {
+  for (let t = 0; t < seconds; t += step) p.update(step, w);
+}
+
+describe('Pet physics', () => {
+  it('falls and lands on the floor', () => {
+    const p = makePet();
+    const w = world();
+    run(p, w, 2);
+    expect(p.y).toBe(H);
+    expect(p.surfaceId).toBe(0);
+    expect(p.state).not.toBe('fall');
+  });
+
+  it('lands on a window top instead of the floor', () => {
+    const p = makePet(300, 100);
+    const surfaces = computeSurfaces([{ id: 7, x: 200, y: 400, width: 300, height: 200 }], W, H, 96);
+    const w = world({ surfaces });
+    run(p, w, 1);
+    expect(p.surfaceId).toBe(7);
+    expect(p.y).toBe(400);
+  });
+
+  it('is carried along when its window moves and falls when the window disappears', () => {
+    const p = makePet(300, 100);
+    const w = world({ surfaces: computeSurfaces([{ id: 7, x: 200, y: 400, width: 300, height: 200 }], W, H, 96) });
+    run(p, w, 1);
+    p.setState('sit');
+    p.stateDuration = 100;
+    const before = p.x;
+    w.surfaces = computeSurfaces([{ id: 7, x: 250, y: 380, width: 300, height: 200 }], W, H, 96);
+    p.update(1 / 60, w);
+    expect(p.x).toBeCloseTo(before + 50);
+    expect(p.y).toBe(380);
+
+    w.surfaces = [floorSurface(W, H)];
+    p.update(1 / 60, w);
+    expect(p.state).toBe('fall');
+    run(p, w, 2);
+    expect(p.surfaceId).toBe(0);
+  });
+
+  it('bounces off walls when thrown', () => {
+    const p = makePet(500, 300);
+    const w = world();
+    p.startDrag();
+    p.release(-2500, -200);
+    run(p, w, 0.5);
+    expect(p.vx >= 0 || p.surfaceId !== null).toBe(true);
+    expect(p.x).toBeGreaterThanOrEqual(p.width * 0.3);
+  });
+
+  it('clamps throw velocity', () => {
+    const p = makePet();
+    p.startDrag();
+    p.release(99999, -99999);
+    expect(p.vx).toBe(PHYSICS.maxThrow);
+    expect(p.vy).toBe(-PHYSICS.maxThrow);
+    expect(p.state).toBe('fall');
+  });
+
+  it('does not move while dragged', () => {
+    const p = makePet();
+    p.startDrag();
+    p.dragTo(123, 456);
+    run(p, world(), 1);
+    expect([p.x, p.y]).toEqual([123, 456]);
+  });
+});
+
+describe('Pet walking', () => {
+  it('turns around at the screen edge', () => {
+    const p = makePet(60, H);
+    const w = world();
+    run(p, w, 1);
+    p.setState('walk');
+    p.stateDuration = 100;
+    p.facing = -1;
+    run(p, w, 3);
+    expect(p.facing).toBe(1);
+    expect(p.x).toBeGreaterThanOrEqual(p.width * 0.32);
+  });
+
+  it('may hop off the edge of a window', () => {
+    const surfaces: Surface[] = computeSurfaces([{ id: 3, x: 400, y: 400, width: 200, height: 200 }], W, H, 96);
+    const p = makePet(590, 100);
+    const w = world({ surfaces, rng: seq(0.1) });
+    run(p, w, 1);
+    expect(p.surfaceId).toBe(3);
+    p.setState('walk');
+    p.stateDuration = 100;
+    p.facing = 1;
+    run(p, w, 1.5);
+    expect(p.surfaceId === 0 || p.state === 'fall').toBe(true);
+  });
+});
+
+describe('Pet interactions', () => {
+  function grounded() {
+    const p = makePet();
+    run(p, world(), 2);
+    return p;
+  }
+
+  it('feeds when hungry and refuses when full', () => {
+    const p = grounded();
+    expect(p.feed()).toBe(false);
+    expect(p.bubble?.text).toBe("I'm full!");
+    p.needs.hunger = 30;
+    expect(p.feed()).toBe(true);
+    expect(p.state).toBe('eat');
+    expect(p.needs.hunger).toBe(65);
+    expect(p.effects).toContain('food');
+  });
+
+  it('petting raises fun and shows hearts', () => {
+    const p = grounded();
+    p.needs.fun = 50;
+    expect(p.petted()).toBe(true);
+    expect(p.state).toBe('pet');
+    expect(p.needs.fun).toBeGreaterThan(50);
+    expect(p.effects).toContain('hearts');
+  });
+
+  it('cannot be fed mid-air', () => {
+    const p = makePet();
+    p.needs.hunger = 10;
+    expect(p.feed()).toBe(false);
+  });
+
+  it('petting a sleeping pet wakes it', () => {
+    const p = grounded();
+    p.sleep();
+    expect(p.state).toBe('sleep');
+    p.petted();
+    expect(p.state).toBe('idle');
+  });
+});
+
+describe('Pet AI', () => {
+  it('chases the cursor in always mode', () => {
+    const p = makePet(200, H);
+    const w = world({ cursorMode: 'always', cursor: { x: 800, y: 300 } });
+    run(p, w, 1);
+    run(p, w, 6);
+    expect(Math.abs(p.x - 800)).toBeLessThan(20);
+  });
+
+  it('gets sleepy when energy is low', () => {
+    const p = makePet();
+    const w = world({ needsEnabled: true, rng: seq(0.9, 0.5, 0.3) });
+    run(p, w, 2);
+    p.needs.energy = 5;
+    let slept = false;
+    for (let i = 0; i < 20 && !slept; i++) {
+      p.stateTime = p.stateDuration;
+      p.update(1 / 60, w);
+      slept = p.state === 'sleep';
+    }
+    expect(slept).toBe(true);
+  });
+
+  it('sleep restores energy and the pet wakes up', () => {
+    const p = makePet();
+    const w = world({ needsEnabled: true, needsRate: 200 });
+    run(p, w, 2);
+    p.needs.energy = 50;
+    p.sleep();
+    run(p, w, 30, 0.1);
+    expect(p.state).not.toBe('sleep');
+    expect(p.needs.energy).toBeGreaterThan(90);
+  });
+
+  it('nags about its lowest need', () => {
+    const p = makePet();
+    const w = world({ needsEnabled: true });
+    run(p, w, 2);
+    p.needs.hunger = 5;
+    (p as unknown as { nagCooldown: number }).nagCooldown = 0;
+    p.stateTime = p.stateDuration = 0;
+    p.update(1 / 60, w);
+    expect(p.bubble?.text).toBe("I'm hungry…");
+  });
+});
