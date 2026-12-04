@@ -10,7 +10,8 @@ pub struct Geometry {
     pub scale: f64,
 }
 
-/// Units a platform reports window bounds in.
+/// Units a platform reports window bounds in. Each OS only uses one variant.
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Units {
     /// Physical pixels in virtual-desktop coordinates (Windows, per-monitor DPI aware).
