@@ -301,3 +301,121 @@ describe('Pet social behaviour', () => {
     expect(b.bubble?.text).toBe('Hey!');
   });
 });
+
+describe('Pet climbing towards the cursor', () => {
+  const WIN = { id: 7, x: 400, y: 200, width: 300, height: 500 };
+  const MAXIMISED = { id: 9, x: 0, y: 0, width: W, height: H };
+
+  function climbWorld(windows = [WIN], over: Partial<World> = {}): World {
+    return world({
+      windows,
+      surfaces: computeSurfaces(windows, W, H, 96),
+      cursor: { x: 550, y: 260 },
+      cursorMode: 'always',
+      ...over,
+    });
+  }
+
+  function onFloor(x = 150): Pet {
+    const p = makePet(x, H - 1);
+    run(p, world(), 0.2);
+    p.setState('idle');
+    return p;
+  }
+
+  /** Runs until the predicate holds, and reports whether it ever did. */
+  function until(p: Pet, w: World, done: () => boolean, seconds = 20): boolean {
+    for (let t = 0; t < seconds && !done(); t += 1 / 60) p.update(1 / 60, w);
+    return done();
+  }
+
+  it('climbs the nearer side of the window under the cursor and gets on top', () => {
+    const p = onFloor();
+    const w = climbWorld();
+    expect(until(p, w, () => p.state === 'climb')).toBe(true);
+    expect(p.x).toBeLessThan(WIN.x);
+    expect(p.facing).toBe(1);
+    expect(until(p, w, () => p.surfaceId === 7)).toBe(true);
+    expect(p.y).toBe(WIN.y);
+    run(p, w, 2);
+    expect(p.surfaceId).toBe(7);
+    expect(Math.abs(p.x - 550)).toBeLessThan(65);
+  });
+
+  it('uses the right-hand side when that is nearer', () => {
+    const p = onFloor(900);
+    const w = climbWorld();
+    expect(until(p, w, () => p.state === 'climb')).toBe(true);
+    expect(p.x).toBeGreaterThan(WIN.x + WIN.width);
+    expect(p.facing).toBe(-1);
+  });
+
+  it('clings as high as it fits on a window with no room on top', () => {
+    const p = onFloor();
+    const w = climbWorld([MAXIMISED]);
+    expect(until(p, w, () => p.state === 'cling')).toBe(true);
+    expect(p.y).toBe(p.height);
+    expect(p.x).toBeGreaterThanOrEqual(0);
+    run(p, w, 5);
+    expect(p.state).toBe('cling');
+  });
+
+  it('is carried along when the window moves while climbing', () => {
+    const p = onFloor();
+    const w = climbWorld();
+    until(p, w, () => p.state === 'climb' && p.y < 500);
+    const { x, y } = p;
+    w.windows = [{ ...WIN, x: WIN.x + 40, y: WIN.y - 20 }];
+    w.surfaces = computeSurfaces(w.windows, W, H, 96);
+    p.update(1 / 60, w);
+    expect(p.x).toBeCloseTo(x + 40);
+    expect(p.y).toBeLessThan(y - 15);
+  });
+
+  it.each<[string, (w: World) => void]>([
+    ['the window closes', (w) => (w.windows = [])],
+    ['the cursor leaves the window', (w) => (w.cursor = { x: 900, y: 260 })],
+    ['the cursor drops below the pet', (w) => (w.cursor = { x: 550, y: 690 })],
+    ['cursor following is turned off', (w) => (w.cursorMode = 'off')],
+  ])('lets go when %s', (_, change) => {
+    const p = onFloor();
+    const w = climbWorld();
+    until(p, w, () => p.state === 'climb' && p.y < 500);
+    change(w);
+    p.update(1 / 60, w);
+    expect(p.state).toBe('fall');
+  });
+
+  it('can be picked up while climbing', () => {
+    const p = onFloor();
+    const w = climbWorld();
+    until(p, w, () => p.state === 'climb');
+    p.startDrag();
+    p.update(1 / 60, w);
+    expect(p.state).toBe('dragged');
+  });
+
+  it('does not climb when cursor following is off', () => {
+    const p = onFloor();
+    const w = climbWorld([WIN], { cursorMode: 'off' });
+    expect(until(p, w, () => p.state === 'climb' || p.state === 'cling', 5)).toBe(false);
+  });
+});
+
+describe('Pet climbing from further below', () => {
+  it('leaps up to a window that ends above it, then gets on top', () => {
+    const windows = [{ id: 7, x: 400, y: 150, width: 300, height: 300 }];
+    const w = world({ windows, surfaces: computeSurfaces(windows, W, H, 96), cursor: { x: 550, y: 400 }, cursorMode: 'always' });
+    const p = makePet(150, H - 1);
+    run(p, world(), 0.2);
+    p.setState('idle');
+    const seen = new Set<string>();
+    for (let t = 0; t < 12 && p.surfaceId !== 7; t += 1 / 60) {
+      p.update(1 / 60, w);
+      seen.add(p.animation);
+    }
+    expect(p.surfaceId).toBe(7);
+    expect(seen).toContain('fall');
+    expect(seen).toContain('climb');
+  });
+});

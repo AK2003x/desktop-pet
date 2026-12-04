@@ -11,7 +11,7 @@ import {
   sanitizeNeeds,
   type Needs,
 } from './needs';
-import { FLOOR_ID, anyOfWindow, findLanding, segmentAt, type Surface } from './surfaces';
+import { FLOOR_ID, anyOfWindow, findLanding, segmentAt, type Surface, type WinRect } from './surfaces';
 
 export type PetState =
   | 'idle'
@@ -23,6 +23,8 @@ export type PetState =
   | 'dragged'
   | 'land'
   | 'chase'
+  | 'climb'
+  | 'cling'
   | 'pet'
   | 'eat'
   | 'happy'
@@ -34,6 +36,8 @@ export interface World {
   width: number;
   height: number;
   surfaces: Surface[];
+  /** Window rectangles, topmost first; their sides can be climbed. */
+  windows?: WinRect[];
   cursor: { x: number; y: number } | null;
   cursorMode: CursorMode;
   speed: number;
@@ -71,6 +75,9 @@ export const PHYSICS = {
   bounceMin: 950,
   hardLanding: 550,
   dropChance: 0.35,
+  climbSpeed: 120,
+  /** Speed of the leap up to a window that ends above the pet. */
+  leapSpeed: 520,
   exitChance: 0.5,
 } as const;
 
@@ -137,6 +144,9 @@ export class Pet {
   /** Pet id being chased in a game of tag; null means the cursor. */
   chaseTarget: string | null = null;
   greetCooldown = 8;
+  /** The window side being climbed; offset is feet minus window top, from is where it started. */
+  private climbing: { id: number; side: Side; offset: number; from: number } | null = null;
+  private leaping = false;
   private nudgeCooldown = 0;
   private nagCooldown = 20;
 
@@ -176,6 +186,7 @@ export class Pet {
 
   /** Animation name to play; skins fall back through resolveAnimation(). */
   get animation(): string {
+    if (this.state === 'climb' && this.leaping) return 'fall';
     return this.state === 'chase' ? 'run' : this.state;
   }
 
@@ -216,6 +227,10 @@ export class Pet {
     if (this.exited || this.state === 'dragged') return;
     if (this.state === 'fall') {
       this.updateAir(dt, w);
+      return;
+    }
+    if (this.state === 'climb' || this.state === 'cling') {
+      this.updateClimb(dt, w);
       return;
     }
     if (!this.followSurface(w)) {
@@ -381,6 +396,11 @@ export class Pet {
       this.setState('idle', w.rng);
       return;
     }
+    const target = this.climbTarget(w);
+    if (target) {
+      this.approachClimb(dt, w, target);
+      return;
+    }
     const dx = w.cursor.x - this.x;
     if (Math.abs(dx) < 14) {
       this.facing = dx >= 0 ? 1 : -1;
@@ -394,7 +414,100 @@ export class Pet {
   private maybeChaseCursor(w: World): void {
     if (w.cursorMode !== 'always' || !w.cursor) return;
     if (!SOCIAL_STATES.has(this.state)) return;
-    if (Math.abs(w.cursor.x - this.x) > 60) this.setState('chase', w.rng);
+    if (Math.abs(w.cursor.x - this.x) > 60 || this.climbTarget(w)) this.setState('chase', w.rng);
+  }
+
+  // ---------------------------------------------------------------- climbing
+
+  /** The topmost window under the cursor, if the cursor is well above the pet. */
+  private climbTarget(w: World): WinRect | null {
+    const c = w.cursor;
+    if (!c || w.cursorMode === 'off' || c.y >= this.y - this.height) return null;
+    const win = w.windows?.find((r) => c.x >= r.x && c.x <= r.x + r.width && c.y >= r.y && c.y <= r.y + r.height);
+    return win && win.y < this.y - this.height * 0.5 ? win : null;
+  }
+
+  /** Where the pet hangs beside a window; kept on screen when the window touches an edge. */
+  private climbX(win: WinRect, side: Side, w: World): { x: number; facing: 1 | -1 } {
+    const out = this.width * 0.25;
+    const margin = this.width * 0.32;
+    const wanted = side === 'left' ? win.x - out : win.x + win.width + out;
+    const x = Math.min(Math.max(wanted, margin), Math.max(margin, w.width - margin));
+    // Face the window, or the screen edge when there is no space outside the window.
+    const inward = side === 'left' ? 1 : -1;
+    return { x, facing: x === wanted ? inward : inward === 1 ? -1 : 1 };
+  }
+
+  private approachClimb(dt: number, w: World, win: WinRect): void {
+    const side: Side = Math.abs(this.x - win.x) <= Math.abs(this.x - (win.x + win.width)) ? 'left' : 'right';
+    const { x, facing } = this.climbX(win, side, w);
+    const speed = PHYSICS.runSpeed * w.speed;
+    if (Math.abs(x - this.x) <= Math.max(4, speed * dt)) {
+      this.climbing = { id: win.id, side, offset: this.y - win.y, from: this.y };
+      this.x = x;
+      this.facing = facing;
+      this.surfaceId = null;
+      this.setState('climb', w.rng);
+      return;
+    }
+    this.facing = x > this.x ? 1 : -1;
+    const seg = this.currentSegment(w);
+    if (!seg) return;
+    const [lo, hi] = this.footMargin(seg, w);
+    // The side to climb is beyond the window the pet is standing on: get down first.
+    if (seg.windowId !== FLOOR_ID && (x < lo || x > hi)) this.hopOff(seg, speed);
+    else this.moveAlong(dt, w, speed, 'chase');
+  }
+
+  private updateClimb(dt: number, w: World): void {
+    const grip = this.climbing;
+    const win = grip && w.windows?.find((r) => r.id === grip.id);
+    const c = w.cursor;
+    const pad = this.width;
+    const wanted =
+      win &&
+      c &&
+      w.cursorMode !== 'off' &&
+      c.x >= win.x - pad &&
+      c.x <= win.x + win.width + pad &&
+      // The cursor has not come back down to where the climb started.
+      c.y < grip.from - this.height * 0.5 &&
+      this.stateTime < this.stateDuration;
+    if (!grip || !win || !wanted) {
+      this.drop();
+      return;
+    }
+    const at = this.climbX(win, grip.side, w);
+    this.x = at.x;
+    this.facing = at.facing;
+    this.y = win.y + grip.offset;
+
+    // As high as the window's top, or as high as the pet still fits on screen.
+    const goal = Math.max(win.y, this.height);
+    this.leaping = this.state === 'climb' && this.y > win.y + win.height;
+    if (this.state === 'climb') {
+      const speed = (this.leaping ? PHYSICS.leapSpeed : PHYSICS.climbSpeed) * w.speed;
+      this.y = Math.max(goal, this.y - speed * dt);
+    } else this.y = goal;
+    grip.offset = this.y - win.y;
+    if (this.state === 'climb' && this.y <= goal) this.finishClimb(w, win, grip.side);
+  }
+
+  private finishClimb(w: World, win: WinRect, side: Side): void {
+    const tops = w.surfaces.filter((s) => s.windowId === win.id);
+    const top = side === 'left' ? tops[0] : tops[tops.length - 1];
+    if (top) {
+      const [lo, hi] = this.footMargin(top, w);
+      this.x = side === 'left' ? lo : hi;
+      this.y = top.y;
+      this.surfaceId = win.id;
+      this.surfaceOffset = this.x - top.originX;
+      this.climbing = null;
+      this.setState('chase', w.rng);
+      return;
+    }
+    this.setState('cling', w.rng);
+    if (w.cursorMode !== 'always') this.stateDuration = 8;
   }
 
   /** Greet nearby pets, and step aside instead of standing inside each other. */

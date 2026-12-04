@@ -5,7 +5,6 @@ use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::window::{
     copy_window_info, kCGNullWindowID, kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer,
     kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly, kCGWindowNumber,
-    kCGWindowOwnerPID,
 };
 
 use crate::geometry::RawRect;
@@ -39,7 +38,8 @@ fn bounds(dict: &Dict) -> Option<(f64, f64, f64, f64)> {
     Some((get("X")?, get("Y")?, get("Width")?, get("Height")?))
 }
 
-/// On-screen normal windows (layer 0) in front-to-back order, in points, excluding our own.
+/// On-screen normal windows (layer 0) in front-to-back order, in points. That includes our Settings
+/// window; the pet overlays are always-on-top, so they are on a higher layer.
 /// CoreGraphics reports bounds with a top-left origin on the main display.
 pub fn list_windows() -> Vec<RawRect> {
     let mut out = Vec::new();
@@ -49,14 +49,10 @@ pub fn list_windows() -> Vec<RawRect> {
     ) else {
         return out;
     };
-    let own_pid = std::process::id() as f64;
 
     for item in list.iter() {
         let dict: Dict = unsafe { CFDictionary::wrap_under_get_rule(*item as CFDictionaryRef) };
         if number(&dict, unsafe { kCGWindowLayer }) != Some(0.0) {
-            continue;
-        }
-        if number(&dict, unsafe { kCGWindowOwnerPID }) == Some(own_pid) {
             continue;
         }
         if number(&dict, unsafe { kCGWindowAlpha }).unwrap_or(1.0) < 0.1 {

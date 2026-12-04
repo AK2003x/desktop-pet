@@ -85,6 +85,7 @@ const ownership: Record<string, number> = {};
 let savedPets: SavedPets | null = null;
 let surfaces: Surface[] = [];
 let lastRectsKey = '';
+let windowRects: WinRect[] = [];
 let cursor: { x: number; y: number } | null = null;
 let clickThrough = true;
 let hovered: Pet | null = null;
@@ -292,6 +293,7 @@ async function moveAllToNextDisplay(): Promise<void> {
 async function refreshSurfaces(): Promise<void> {
   let rects: WinRect[] = [];
   if (settings?.sitOnWindows) rects = demoRects ? demoRects() : await getWindowRects();
+  windowRects = rects;
   const key = JSON.stringify(rects) + renderer.width + 'x' + renderer.height + maxPetHeight();
   if (key === lastRectsKey) return;
   lastRectsKey = key;
@@ -526,6 +528,7 @@ function frame(t: number): void {
     width: renderer.width,
     height: renderer.height,
     surfaces,
+    windows: windowRects,
     cursor: inBounds ? cursor : null,
     cursorMode: settings.cursorMode,
     speed: settings.speed,

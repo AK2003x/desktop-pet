@@ -43,7 +43,7 @@ export class DragTracker {
 
 /** Poll window positions fast only while a pet could be affected by them. */
 export function windowPollMs(pets: Pick<Pet, 'surfaceId' | 'state'>[], dragging: boolean): number {
-  const busy = dragging || pets.some((p) => (p.surfaceId !== null && p.surfaceId !== 0) || p.state === 'fall');
+  const busy = dragging || pets.some((p) => (p.surfaceId !== null && p.surfaceId !== 0) || p.state === 'fall' || p.state === 'climb' || p.state === 'cling');
   return busy ? 100 : 1000;
 }
 

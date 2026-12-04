@@ -689,6 +689,9 @@ function drawSideArm(f, p, kind, T) {
     fwd: { sleeve: [[15, T], [16, T], [16, T + 1], [17, T + 1]], skin: [[17, T + 2], [18, T + 2], [18, T + 3], [19, T + 3], [19, T + 4], [20, T + 4]] },
     mid: { sleeve: [[15, T], [16, T], [15, T + 1], [16, T + 1]], skin: [[15, T + 2], [16, T + 2], [15, T + 3], [16, T + 3], [15, T + 4], [16, T + 4]], watch: [[15, T + 3], [16, T + 3]] },
     back: { sleeve: [[15, T], [16, T], [14, T + 1], [15, T + 1]], skin: [[13, T + 2], [14, T + 2], [12, T + 3], [13, T + 3], [11, T + 4], [12, T + 4]] },
+    // both hands on a wall to the right, one reaching higher than the other
+    reachA: { sleeve: [[17, T], [18, T], [19, T - 1]], skin: [[20, T - 2], [21, T - 3], [22, T - 4], [23, T - 4], [18, T + 2], [19, T + 2], [20, T + 2], [21, T + 2], [22, T + 2]] },
+    reachB: { sleeve: [[17, T], [18, T], [19, T]], skin: [[20, T], [21, T], [22, T], [23, T], [18, T + 2], [19, T + 3], [20, T + 3], [21, T + 3], [22, T + 3]] },
     run: { sleeve: [[15, T], [16, T], [17, T]], skin: [[18, T + 1], [19, T + 1], [19, T + 2], [20, T + 2], [20, T + 1]] },
   }[kind];
   put(arms.sleeve, p.shirt);
@@ -842,6 +845,24 @@ const ANIMATIONS = [
     frames: [
       { eyes: 'happy', mouth: 'smile', blush: 2 },
       { dy: 1, eyes: 'happy', mouth: 'smile', blush: 2 },
+    ],
+  },
+  {
+    name: 'climb',
+    fps: 6,
+    frames: [
+      { view: 'side', legs: 'strideA', arm: 'reachA', eyes: 'determined' },
+      { view: 'side', legs: 'together', arm: 'reachB', dy: 1, eyes: 'determined' },
+      { view: 'side', legs: 'strideB', arm: 'reachA', eyes: 'determined' },
+      { view: 'side', legs: 'together', arm: 'reachB', dy: 1, eyes: 'determined' },
+    ],
+  },
+  {
+    name: 'cling',
+    fps: 1.5,
+    frames: [
+      { view: 'side', legs: 'strideA', arm: 'reachA' },
+      { view: 'side', legs: 'strideA', arm: 'reachA', dy: 1 },
     ],
   },
 ];
