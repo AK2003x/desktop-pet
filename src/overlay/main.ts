@@ -347,6 +347,8 @@ canvas.addEventListener('contextmenu', (e) => {
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && menuPet) closeMenu();
 });
+// The overlay never shows the webview's own context menu (Reload / Inspect …).
+document.addEventListener('contextmenu', (e) => e.preventDefault());
 
 // --------------------------------------------------------------------- tray
 
@@ -387,6 +389,10 @@ function frame(t: number): void {
   const dt = (t - lastFrame) / 1000;
   lastFrame = t;
   const now = Date.now();
+  // Frames pause while the PC sleeps or the overlay is hidden; catch needs up on wall-clock time.
+  if (dt > 1 && settings.needsEnabled) {
+    for (const p of pets) p.needs = applyOfflineDecay(p.needs, dt * 1000, settings.needsRate);
+  }
   const inBounds = cursor && cursor.x >= 0 && cursor.y >= 0 && cursor.x <= renderer.width && cursor.y <= renderer.height;
   const world: World = {
     width: renderer.width,

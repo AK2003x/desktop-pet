@@ -8,7 +8,7 @@ use windows_sys::Win32::Graphics::Dwm::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 use super::WinRect;
@@ -40,8 +40,9 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     if pid == ctx.pid {
         return TRUE;
     }
+    // Tool windows, non-activating popups and click-through overlays aren't real "furniture".
     let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-    if ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0 {
+    if ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) != 0 {
         return TRUE;
     }
     if GetWindowTextLengthW(hwnd) == 0 {
