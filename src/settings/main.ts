@@ -1,5 +1,7 @@
 import { loadAllSkins, type LoadedSkin } from '../render/skins';
 import {
+  beforeClose,
+  checkForUpdate,
   getAutostart,
   isTauri,
   onSettingsChanged,
@@ -7,6 +9,7 @@ import {
   sendTrayAction,
   setAutostart,
   type TrayAction,
+  type UpdateInfo,
 } from '../shared/bridge';
 import { MAX_PETS, newPetId, type Settings } from '../shared/settings';
 import { loadSettings, saveSettings } from '../shared/settingsStore';
@@ -16,6 +19,8 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 let settings: Settings;
 let skins = new Map<string, LoadedSkin>();
 let saveTimer: number | undefined;
+let pendingSave = false;
+let lastSavedJson = '';
 
 function flashSaved(text = 'Saved'): void {
   const el = $('saved');
@@ -25,12 +30,19 @@ function flashSaved(text = 'Saved'): void {
   }, 1500);
 }
 
-function queueSave(): void {
+async function flushSave(): Promise<void> {
   window.clearTimeout(saveTimer);
-  saveTimer = window.setTimeout(async () => {
-    settings = await saveSettings(settings);
-    flashSaved();
-  }, 250);
+  if (!pendingSave) return;
+  pendingSave = false;
+  settings = await saveSettings(settings);
+  lastSavedJson = JSON.stringify(settings);
+  flashSaved();
+}
+
+function queueSave(): void {
+  pendingSave = true;
+  window.clearTimeout(saveTimer);
+  saveTimer = window.setTimeout(() => void flushSave(), 250);
 }
 
 function drawPreview(canvas: HTMLCanvasElement, skinId: string): void {
@@ -46,10 +58,14 @@ function drawPreview(canvas: HTMLCanvasElement, skinId: string): void {
   ctx.drawImage(skin.image, 0, row * m.frameHeight, m.frameWidth, m.frameHeight, 0, 0, m.frameWidth, m.frameHeight);
 }
 
+/** Rebuild the pet rows, keeping keyboard focus/caret in a name field if the user is typing. */
 function renderPets(): void {
   const host = $('pets');
+  const focused = document.activeElement as HTMLInputElement | null;
+  const focusId = focused?.dataset.petName ?? null;
+  const caret = focusId ? focused?.selectionStart ?? null : null;
   host.replaceChildren();
-  settings.pets.forEach((pet, i) => {
+  settings.pets.forEach((pet) => {
     const row = document.createElement('div');
     row.className = 'pet-row';
 
@@ -60,9 +76,11 @@ function renderPets(): void {
     name.type = 'text';
     name.value = pet.name;
     name.maxLength = 40;
+    name.dataset.petName = pet.id;
     name.setAttribute('aria-label', 'Pet name');
     name.addEventListener('input', () => {
-      settings.pets[i].name = name.value.trim() || 'Pet';
+      const p = settings.pets.find((x) => x.id === pet.id);
+      if (p) p.name = name.value.trim() || 'Pet';
       queueSave();
     });
 
@@ -82,7 +100,8 @@ function renderPets(): void {
     }
     skin.value = pet.skin;
     skin.addEventListener('change', () => {
-      settings.pets[i].skin = skin.value;
+      const p = settings.pets.find((x) => x.id === pet.id);
+      if (p) p.skin = skin.value;
       drawPreview(preview, skin.value);
       queueSave();
     });
@@ -93,21 +112,27 @@ function renderPets(): void {
     remove.textContent = 'Remove';
     remove.disabled = settings.pets.length <= 1;
     remove.addEventListener('click', () => {
-      settings.pets.splice(i, 1);
+      settings.pets = settings.pets.filter((x) => x.id !== pet.id);
       renderPets();
       queueSave();
     });
 
     row.append(preview, name, skin, remove);
     host.appendChild(row);
+    if (focusId === pet.id) {
+      name.focus();
+      if (caret !== null) name.setSelectionRange(caret, caret);
+    }
   });
   ($('add-pet') as HTMLButtonElement).disabled = settings.pets.length >= MAX_PETS;
 }
 
+// Each control reads/writes through getters on the *current* `settings`, so replacing the object
+// when another window saves never leaves a control editing a stale copy.
 function bindRange(id: 'size' | 'speed' | 'needsRate', fmt: (v: number) => string): void {
   const input = $<HTMLInputElement>(id);
   const out = $(`${id}-out`);
-  input.value = String(settings[id]);
+  if (document.activeElement !== input) input.value = String(settings[id]);
   out.textContent = fmt(settings[id]);
   input.oninput = () => {
     settings[id] = Number(input.value);
@@ -127,7 +152,7 @@ function bindCheck(id: string, get: () => boolean, set: (v: boolean) => void): v
 
 function bindNumber(id: string, get: () => number, set: (v: number) => void): void {
   const input = $<HTMLInputElement>(id);
-  input.value = String(get());
+  if (document.activeElement !== input) input.value = String(get());
   input.onchange = () => {
     const n = Number(input.value);
     if (Number.isFinite(n) && n > 0) {
@@ -148,16 +173,16 @@ function renderAll(): void {
     settings.cursorMode = cursorMode.value as Settings['cursorMode'];
     queueSave();
   };
+  const rem = () => settings.reminders;
   bindCheck('sitOnWindows', () => settings.sitOnWindows, (v) => (settings.sitOnWindows = v));
   bindCheck('needsEnabled', () => settings.needsEnabled, (v) => (settings.needsEnabled = v));
-  const r = settings.reminders;
-  bindCheck('break-enabled', () => r.break.enabled, (v) => (r.break.enabled = v));
-  bindNumber('break-interval', () => r.break.intervalMin, (v) => (r.break.intervalMin = v));
-  bindCheck('water-enabled', () => r.water.enabled, (v) => (r.water.enabled = v));
-  bindNumber('water-interval', () => r.water.intervalMin, (v) => (r.water.intervalMin = v));
-  bindNumber('pomodoro-work', () => r.pomodoroWorkMin, (v) => (r.pomodoroWorkMin = v));
-  bindNumber('pomodoro-break', () => r.pomodoroBreakMin, (v) => (r.pomodoroBreakMin = v));
-  bindCheck('notifications', () => r.notifications, (v) => (r.notifications = v));
+  bindCheck('break-enabled', () => rem().break.enabled, (v) => (rem().break.enabled = v));
+  bindNumber('break-interval', () => rem().break.intervalMin, (v) => (rem().break.intervalMin = v));
+  bindCheck('water-enabled', () => rem().water.enabled, (v) => (rem().water.enabled = v));
+  bindNumber('water-interval', () => rem().water.intervalMin, (v) => (rem().water.intervalMin = v));
+  bindNumber('pomodoro-work', () => rem().pomodoroWorkMin, (v) => (rem().pomodoroWorkMin = v));
+  bindNumber('pomodoro-break', () => rem().pomodoroBreakMin, (v) => (rem().pomodoroBreakMin = v));
+  bindCheck('notifications', () => rem().notifications, (v) => (rem().notifications = v));
 }
 
 async function initAutostart(): Promise<void> {
@@ -182,11 +207,44 @@ async function initAutostart(): Promise<void> {
   };
 }
 
+function initUpdates(): void {
+  const button = $<HTMLButtonElement>('check-update');
+  const status = $('update-status');
+  let found: UpdateInfo | null = null;
+  if (!isTauri) {
+    button.disabled = true;
+    status.textContent = 'Only available in the installed app.';
+    return;
+  }
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      if (!found) {
+        status.textContent = 'Checking…';
+        found = await checkForUpdate();
+        status.textContent = found ? `Version ${found.version} is available.` : "You're up to date.";
+        button.textContent = found ? `Install ${found.version} and restart` : 'Check for updates';
+      } else {
+        await flushSave();
+        status.textContent = 'Downloading…';
+        await found.install((f) => (status.textContent = `Downloading… ${Math.round(f * 100)}%`));
+      }
+    } catch (e) {
+      status.textContent = `Update failed: ${e}`;
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
+
 async function boot(): Promise<void> {
   settings = await loadSettings();
-  skins = await loadAllSkins();
+  lastSavedJson = JSON.stringify(settings);
+  skins = await loadAllSkins({ hitTesting: false });
   renderAll();
   await initAutostart();
+  initUpdates();
+  $('version').textContent = typeof __APP_VERSION__ === 'string' ? `v${__APP_VERSION__}` : 'dev';
 
   $('add-pet').onclick = () => {
     if (settings.pets.length >= MAX_PETS) return;
@@ -206,13 +264,29 @@ async function boot(): Promise<void> {
     b.onclick = () => void sendTrayAction(b.dataset.action as TrayAction);
   });
 
-  // Keep in sync with changes made from the overlay (add/remove pet, display moves).
-  await onSettingsChanged((s) => {
-    const focused = document.activeElement;
-    if (focused && focused !== document.body && focused.tagName !== 'BUTTON') return;
-    settings = s;
+  // Adopt changes made elsewhere (tray "Add a pet", display moves…), ignoring our own echoes.
+  // Unsaved local edits are re-applied on top so neither side's change is lost.
+  await onSettingsChanged((incoming) => {
+    const json = JSON.stringify(incoming);
+    if (json === lastSavedJson) return;
+    lastSavedJson = json;
+    if (pendingSave) {
+      settings = { ...incoming, ...pickLocalEdits(settings, incoming) };
+      queueSave();
+    } else settings = incoming;
     renderAll();
   });
+  await beforeClose(flushSave);
+}
+
+/** Keep the user's in-flight form edits but take the pet list from the newer incoming copy. */
+function pickLocalEdits(local: Settings, incoming: Settings): Partial<Settings> {
+  const pets = incoming.pets.map((p) => {
+    const mine = local.pets.find((x) => x.id === p.id);
+    return mine ? { ...p, name: mine.name, skin: mine.skin } : p;
+  });
+  const { pets: _ignored, monitor: _monitor, ...rest } = local;
+  return { ...rest, pets };
 }
 
 boot().catch((e) => {

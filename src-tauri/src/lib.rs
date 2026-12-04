@@ -1,7 +1,10 @@
+mod geometry;
 mod platform;
 mod storage;
 mod tray;
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -9,28 +12,72 @@ use serde::Serialize;
 use tauri::window::Monitor;
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder,
+    WebviewWindowBuilder, WindowEvent,
 };
 
-pub const OVERLAY: &str = "overlay";
+use geometry::{Geometry, WinRect};
+
+/// One transparent overlay per display: `overlay-0` (primary), `overlay-1`, …
+pub const OVERLAY_PREFIX: &str = "overlay-";
 pub const SETTINGS: &str = "settings";
 
 #[derive(Default)]
-struct OverlayState {
-    monitor: Mutex<usize>,
+pub struct AppState {
+    /// Cached overlay position/scale so the cursor thread never has to ask the UI thread.
+    geometry: Mutex<HashMap<String, Geometry>>,
+    hidden: AtomicBool,
 }
 
-#[derive(Clone, Copy, Serialize, PartialEq)]
+#[derive(Clone, Copy, Serialize)]
 struct CursorPayload {
     x: f64,
     y: f64,
 }
 
-#[derive(Serialize)]
-struct MonitorInfo {
+#[derive(Clone, Serialize)]
+struct DisplayInfo {
     index: usize,
+    label: String,
     name: String,
     primary: bool,
+    /// Work area in physical virtual-desktop pixels.
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    scale: f64,
+}
+
+fn overlay_label(index: usize) -> String {
+    format!("{OVERLAY_PREFIX}{index}")
+}
+
+pub fn is_overlay(label: &str) -> bool {
+    label.starts_with(OVERLAY_PREFIX)
+}
+
+pub fn overlays(app: &AppHandle) -> Vec<WebviewWindow> {
+    let mut list: Vec<WebviewWindow> = app
+        .webview_windows()
+        .into_iter()
+        .filter(|(label, _)| is_overlay(label))
+        .map(|(_, w)| w)
+        .collect();
+    list.sort_by_key(|w| w.label().to_string());
+    list
+}
+
+pub fn emit_overlays<S: Serialize + Clone>(app: &AppHandle, event: &str, payload: S) {
+    for w in overlays(app) {
+        let _ = app.emit_to(w.label(), event, payload.clone());
+    }
+}
+
+pub fn set_overlays_hidden(app: &AppHandle, hidden: bool) {
+    app.state::<AppState>().hidden.store(hidden, Ordering::Relaxed);
+    for w in overlays(app) {
+        let _ = if hidden { w.hide() } else { w.show() };
+    }
 }
 
 /// Monitors with the primary display first, so index 0 is always a sensible default.
@@ -48,32 +95,80 @@ fn ordered_monitors(app: &AppHandle) -> Vec<Monitor> {
     list
 }
 
-/// Stretch the transparent overlay over the work area (screen minus taskbar / dock / menu bar)
-/// so the bottom edge of the window is the "floor" the pets walk on.
-fn position_overlay(app: &AppHandle, index: usize) -> Result<usize, String> {
-    let win = app
-        .get_webview_window(OVERLAY)
-        .ok_or("overlay window missing")?;
-    let monitors = ordered_monitors(app);
-    if monitors.is_empty() {
-        return Err("no displays found".into());
-    }
-    let idx = if index < monitors.len() { index } else { 0 };
-    let monitor = &monitors[idx];
-    let area = monitor.work_area();
+/// The work area (screen minus taskbar / dock / menu bar). Its bottom edge is the pets' floor.
+fn work_area(m: &Monitor) -> (i32, i32, u32, u32) {
+    let area = m.work_area();
     let mut height = area.size.height;
     // Windows treats a topmost window that exactly covers a monitor as fullscreen and hides the taskbar.
-    if area.size == *monitor.size() && height > 1 {
+    if area.size == *m.size() && height > 1 {
         height -= 1;
     }
-    win.set_position(PhysicalPosition::new(area.position.x, area.position.y))
-        .map_err(|e| e.to_string())?;
-    win.set_size(PhysicalSize::new(area.size.width, height))
-        .map_err(|e| e.to_string())?;
-    if let Ok(mut current) = app.state::<OverlayState>().monitor.lock() {
-        *current = idx;
+    (area.position.x, area.position.y, area.size.width, height)
+}
+
+fn refresh_geometry(app: &AppHandle, win: &WebviewWindow) {
+    if let (Ok(p), Ok(scale)) = (win.outer_position(), win.scale_factor()) {
+        if let Ok(mut map) = app.state::<AppState>().geometry.lock() {
+            map.insert(
+                win.label().to_string(),
+                Geometry {
+                    x: p.x as f64,
+                    y: p.y as f64,
+                    scale,
+                },
+            );
+        }
     }
-    Ok(idx)
+}
+
+fn geometry_of(app: &AppHandle, label: &str) -> Option<Geometry> {
+    app.state::<AppState>()
+        .geometry
+        .lock()
+        .ok()
+        .and_then(|m| m.get(label).copied())
+}
+
+fn create_overlays(app: &AppHandle) -> tauri::Result<()> {
+    for (i, monitor) in ordered_monitors(app).iter().enumerate() {
+        let label = overlay_label(i);
+        let (x, y, width, height) = work_area(monitor);
+        let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
+            .title("Desktop Pet")
+            .transparent(true)
+            .decorations(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .maximizable(false)
+            .minimizable(false)
+            .closable(false)
+            .shadow(false)
+            .focused(false)
+            .visible(false)
+            .visible_on_all_workspaces(true)
+            .build()?;
+        win.set_position(PhysicalPosition::new(x, y))?;
+        win.set_size(PhysicalSize::new(width, height))?;
+        win.set_ignore_cursor_events(true)?;
+        refresh_geometry(app, &win);
+
+        let handle = app.clone();
+        win.on_window_event(move |event| {
+            if matches!(
+                event,
+                WindowEvent::Moved(_)
+                    | WindowEvent::Resized(_)
+                    | WindowEvent::ScaleFactorChanged { .. }
+            ) {
+                if let Some(w) = handle.get_webview_window(&label) {
+                    refresh_geometry(&handle, &w);
+                }
+            }
+        });
+        win.show()?;
+    }
+    Ok(())
 }
 
 pub fn open_settings_window(app: &AppHandle) -> tauri::Result<()> {
@@ -92,9 +187,9 @@ pub fn open_settings_window(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Give the overlay a moment to persist pet state before exiting.
+/// Give the overlays a moment to persist pet state before exiting.
 pub fn quit(app: &AppHandle) {
-    let _ = app.emit_to(OVERLAY, "app-quitting", ());
+    emit_overlays(app, "app-quitting", ());
     let handle = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(400));
@@ -102,28 +197,40 @@ pub fn quit(app: &AppHandle) {
     });
 }
 
-/// Streams the global cursor position (relative to the overlay, in CSS pixels) so the
-/// frontend can hit-test pets while the window is click-through and can't see the mouse.
+/// Streams the cursor position (in each overlay's CSS pixels) so the frontend can hit-test pets
+/// while the windows are click-through. Polls at 60 Hz while the mouse moves, 20 Hz when still,
+/// and pauses entirely while pets are hidden.
 fn spawn_cursor_poller(app: AppHandle) {
     std::thread::spawn(move || {
-        let mut last: Option<CursorPayload> = None;
+        let mut last: HashMap<String, (f64, f64)> = HashMap::new();
+        let mut last_cursor = (f64::NAN, f64::NAN);
+        let mut still_ticks = 0u32;
         loop {
-            std::thread::sleep(Duration::from_millis(33));
-            let Some(win) = app.get_webview_window(OVERLAY) else {
+            let state = app.state::<AppState>();
+            if state.hidden.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+            std::thread::sleep(Duration::from_millis(if still_ticks > 30 { 50 } else { 16 }));
+            let Ok(cursor) = app.cursor_position() else {
                 continue;
             };
-            let (Ok(cursor), Ok(origin), Ok(scale)) =
-                (app.cursor_position(), win.outer_position(), win.scale_factor())
-            else {
-                continue;
+            if (cursor.x, cursor.y) == last_cursor {
+                still_ticks = still_ticks.saturating_add(1);
+            } else {
+                still_ticks = 0;
+                last_cursor = (cursor.x, cursor.y);
+            }
+            let geos: Vec<(String, Geometry)> = match state.geometry.lock() {
+                Ok(map) => map.iter().map(|(k, v)| (k.clone(), *v)).collect(),
+                Err(_) => continue,
             };
-            let p = CursorPayload {
-                x: (cursor.x - origin.x as f64) / scale,
-                y: (cursor.y - origin.y as f64) / scale,
-            };
-            if last != Some(p) {
-                last = Some(p);
-                let _ = app.emit_to(OVERLAY, "cursor", p);
+            for (label, g) in geos {
+                let p = geometry::physical_to_local(&g, cursor.x, cursor.y);
+                if last.get(&label) != Some(&p) {
+                    last.insert(label.clone(), p);
+                    let _ = app.emit_to(label.as_str(), "cursor", CursorPayload { x: p.0, y: p.1 });
+                }
             }
         }
     });
@@ -137,35 +244,45 @@ fn set_click_through(window: WebviewWindow, ignore: bool) -> Result<(), String> 
 }
 
 #[tauri::command]
-fn list_monitors(app: AppHandle) -> Vec<MonitorInfo> {
+fn list_displays(app: AppHandle) -> Vec<DisplayInfo> {
     ordered_monitors(&app)
         .iter()
         .enumerate()
-        .map(|(i, m)| MonitorInfo {
-            index: i,
-            name: m
-                .name()
-                .cloned()
-                .unwrap_or_else(|| format!("Display {}", i + 1)),
-            primary: i == 0,
+        .map(|(i, m)| {
+            let (x, y, width, height) = work_area(m);
+            DisplayInfo {
+                index: i,
+                label: overlay_label(i),
+                name: m
+                    .name()
+                    .cloned()
+                    .unwrap_or_else(|| format!("Display {}", i + 1)),
+                primary: i == 0,
+                x,
+                y,
+                width,
+                height,
+                scale: m.scale_factor(),
+            }
         })
         .collect()
 }
 
+/// Runs on Tauri's async thread pool, keeping window enumeration off the UI thread.
 #[tauri::command]
-fn set_overlay_monitor(app: AppHandle, index: usize) -> Result<usize, String> {
-    position_overlay(&app, index)
+async fn get_window_rects(window: WebviewWindow) -> Vec<WinRect> {
+    let Some(g) = geometry_of(window.app_handle(), window.label()) else {
+        return Vec::new();
+    };
+    platform::list_windows()
+        .iter()
+        .map(|r| geometry::rect_to_local(&g, r, platform::UNITS))
+        .collect()
 }
 
 #[tauri::command]
-fn get_window_rects(app: AppHandle) -> Vec<platform::WinRect> {
-    let Some(win) = app.get_webview_window(OVERLAY) else {
-        return Vec::new();
-    };
-    match (win.outer_position(), win.scale_factor()) {
-        (Ok(origin), Ok(scale)) => platform::list_windows(origin.x as f64, origin.y as f64, scale),
-        _ => Vec::new(),
-    }
+async fn get_idle_seconds() -> f64 {
+    platform::idle_seconds()
 }
 
 // Async so window creation doesn't deadlock the main thread on Windows.
@@ -185,6 +302,22 @@ fn set_pomodoro_label(app: AppHandle, running: bool) -> Result<(), String> {
     }
 }
 
+/// Shows e.g. "Focus 12:34" in the tray tooltip (and next to the macOS menu bar icon).
+#[tauri::command]
+fn set_tray_status(app: AppHandle, text: Option<String>) -> Result<(), String> {
+    let Some(tray) = app.tray_by_id(tray::TRAY_ID) else {
+        return Ok(());
+    };
+    let tooltip = match &text {
+        Some(t) => format!("Desktop Pet – {t}"),
+        None => "Desktop Pet".to_string(),
+    };
+    tray.set_tooltip(Some(tooltip)).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    tray.set_title(text).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 #[tauri::command]
 fn quit_app(app: AppHandle) {
     app.exit(0);
@@ -201,17 +334,21 @@ pub fn run() {
             None,
         ))
         .plugin(tauri_plugin_notification::init())
-        .manage(OverlayState::default())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
             set_click_through,
-            list_monitors,
-            set_overlay_monitor,
+            list_displays,
             get_window_rects,
+            get_idle_seconds,
             open_settings,
             set_pomodoro_label,
+            set_tray_status,
             quit_app,
             storage::read_json,
             storage::write_json,
+            storage::merge_pets,
             storage::list_custom_skins,
             storage::read_custom_skin_file,
             storage::open_skins_folder,
@@ -225,13 +362,7 @@ pub fn run() {
             if let Err(e) = tray::create(&handle) {
                 eprintln!("tray icon unavailable: {e}");
             }
-            if let Some(win) = app.get_webview_window(OVERLAY) {
-                if let Err(e) = position_overlay(&handle, 0) {
-                    eprintln!("could not position overlay: {e}");
-                }
-                let _ = win.set_ignore_cursor_events(true);
-                let _ = win.show();
-            }
+            create_overlays(&handle)?;
             spawn_cursor_poller(handle);
             Ok(())
         })

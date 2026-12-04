@@ -46,7 +46,7 @@
         </label>
         <label class="check"><input id="sitOnWindows" type="checkbox" /> Climb on and sit on top of other windows</label>
         <div class="row">
-          <button id="next-monitor" type="button" class="secondary">Move to next display</button>
+          <button id="next-monitor" type="button" class="secondary">Move pets to next display</button>
         </div>
       </section>
 
@@ -88,9 +88,15 @@
         <h2>System</h2>
         <label class="check"><input id="autostart" type="checkbox" /> Launch when I log in</label>
         <p id="autostart-note" class="hint"></p>
+        <div class="row">
+          <button id="check-update" type="button" class="secondary">Check for updates</button>
+        </div>
+        <p id="update-status" class="hint" aria-live="polite"></p>
       </section>
 
-      <footer>Desktop Pet v0.1.0 · Tip: right-click a pet for its menu, drag to pick it up, click to pet it.</footer>
+      <footer>
+        Desktop Pet <span id="version"></span> · Tip: right-click a pet for its menu, drag to pick it up, click to pet it.
+      </footer>
     </main>
     <script type="module" src="/src/settings/main.ts"></script>
   </body>

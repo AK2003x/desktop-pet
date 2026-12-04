@@ -5,20 +5,19 @@ use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT, TRUE};
 use windows_sys::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
+use windows_sys::Win32::System::SystemInformation::GetTickCount;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
-use super::WinRect;
+use crate::geometry::RawRect;
 
 struct Ctx {
     pid: u32,
-    origin_x: f64,
-    origin_y: f64,
-    scale: f64,
-    out: Vec<WinRect>,
+    out: Vec<RawRect>,
 }
 
 const IGNORED_CLASSES: &[&str] = &[
@@ -85,27 +84,37 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         return TRUE;
     }
 
-    ctx.out.push(WinRect {
+    ctx.out.push(RawRect {
         id: hwnd as usize as u64,
-        x: (r.left as f64 - ctx.origin_x) / ctx.scale,
-        y: (r.top as f64 - ctx.origin_y) / ctx.scale,
-        width: w as f64 / ctx.scale,
-        height: h as f64 / ctx.scale,
+        x: r.left as f64,
+        y: r.top as f64,
+        width: w as f64,
+        height: h as f64,
     });
     TRUE
 }
 
-/// Visible top-level windows in z-order (topmost first), excluding our own.
-pub fn list_windows(origin_x: f64, origin_y: f64, scale: f64) -> Vec<WinRect> {
+/// Visible top-level windows in z-order (topmost first), in physical pixels, excluding our own.
+pub fn list_windows() -> Vec<RawRect> {
     let mut ctx = Ctx {
         pid: std::process::id(),
-        origin_x,
-        origin_y,
-        scale,
         out: Vec::new(),
     };
     unsafe {
         EnumWindows(Some(enum_proc), &mut ctx as *mut Ctx as LPARAM);
     }
     ctx.out
+}
+
+pub fn idle_seconds() -> f64 {
+    let mut info = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    unsafe {
+        if GetLastInputInfo(&mut info) == 0 {
+            return 0.0;
+        }
+        f64::from(GetTickCount().wrapping_sub(info.dwTime)) / 1000.0
+    }
 }

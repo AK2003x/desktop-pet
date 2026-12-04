@@ -1,7 +1,8 @@
 name: Build installers
 
 # Manual run: builds Windows + macOS installers and attaches them to the workflow run as artifacts.
-# Tag push (v*): additionally creates a draft GitHub Release with the installers.
+# Tag push (v*): additionally publishes a GitHub Release with the installers and the signed
+# updater manifest (latest.json) that installed copies poll for updates.
 on:
   workflow_dispatch:
   push:
@@ -41,11 +42,19 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Signs the updater bundles; the matching public key is in tauri.conf.json.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
           releaseName: 'Desktop Pet ${{ github.ref_name }}'
-          releaseBody: 'Unsigned build. Windows: SmartScreen → More info → Run anyway. macOS: right-click the app → Open.'
-          releaseDraft: true
+          releaseBody: |
+            Unsigned build.
+            - Windows: SmartScreen → More info → Run anyway.
+            - macOS: drag to Applications, then run `xattr -cr "/Applications/Desktop Pet.app"` once (or right-click → Open).
+            Installed copies update themselves from this release.
+          releaseDraft: false
+          updaterJsonPreferNsis: true
           args: ${{ matrix.args }}
       - uses: actions/upload-artifact@v4
         with:

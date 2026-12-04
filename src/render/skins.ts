@@ -38,14 +38,14 @@ function readAlpha(img: HTMLImageElement): ImageData | null {
   }
 }
 
-async function loadBuiltin(): Promise<LoadedSkin[]> {
+async function loadBuiltin(hit: boolean): Promise<LoadedSkin[]> {
   const index = (await fetch('skins/index.json').then((r) => r.json())) as { skins: string[] };
   const out: LoadedSkin[] = [];
   for (const id of index.skins) {
     try {
       const manifest = validateManifest(await fetch(`skins/${id}/skin.json`).then((r) => r.json()), id);
       const image = await loadImage(`skins/${id}/${manifest.image}`);
-      out.push({ manifest, image, alpha: readAlpha(image), custom: false });
+      out.push({ manifest, image, alpha: hit ? readAlpha(image) : null, custom: false });
     } catch (e) {
       console.warn(`built-in skin ${id} failed`, e);
     }
@@ -53,7 +53,7 @@ async function loadBuiltin(): Promise<LoadedSkin[]> {
   return out;
 }
 
-async function loadCustom(taken: Set<string>): Promise<LoadedSkin[]> {
+async function loadCustom(taken: Set<string>, hit: boolean): Promise<LoadedSkin[]> {
   const out: LoadedSkin[] = [];
   for (const entry of await listCustomSkins()) {
     try {
@@ -63,7 +63,7 @@ async function loadCustom(taken: Set<string>): Promise<LoadedSkin[]> {
       const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
       const image = await loadImage(url);
       taken.add(manifest.id);
-      out.push({ manifest, image, alpha: readAlpha(image), custom: true });
+      out.push({ manifest, image, alpha: hit ? readAlpha(image) : null, custom: true });
     } catch (e) {
       console.warn(`custom skin ${entry.dir} failed`, e);
     }
@@ -71,9 +71,10 @@ async function loadCustom(taken: Set<string>): Promise<LoadedSkin[]> {
   return out;
 }
 
-export async function loadAllSkins(): Promise<Map<string, LoadedSkin>> {
-  const builtin = await loadBuiltin();
-  const custom = await loadCustom(new Set(builtin.map((s) => s.manifest.id)));
+export async function loadAllSkins(opts: { hitTesting?: boolean } = {}): Promise<Map<string, LoadedSkin>> {
+  const hit = opts.hitTesting ?? true;
+  const builtin = await loadBuiltin(hit);
+  const custom = await loadCustom(new Set(builtin.map((s) => s.manifest.id)), hit);
   return new Map([...builtin, ...custom].map((s) => [s.manifest.id, s]));
 }
 
@@ -87,14 +88,18 @@ export function currentFrame(skin: LoadedSkin, wanted: string, seconds: number):
   return { anim, row: def.row, col: frameIndex(def, seconds) };
 }
 
-/** Pixel-accurate hit test with a 1px tolerance so tiny gaps still count as the pet. */
-export function hitFrame(skin: LoadedSkin, f: FrameRef, fx: number, fy: number): boolean {
+/**
+ * Pixel-accurate hit test. `tolerance` (in sprite pixels) grows the clickable area slightly so the
+ * overlay starts capturing the mouse just before the cursor reaches the pet; that way the first
+ * click lands on the pet instead of falling through to the app underneath.
+ */
+export function hitFrame(skin: LoadedSkin, f: FrameRef, fx: number, fy: number, tolerance = 1): boolean {
   const { frameWidth: fw, frameHeight: fh } = skin.manifest;
-  if (fx < -1 || fy < -1 || fx > fw || fy > fh) return false;
+  if (fx < -tolerance || fy < -tolerance || fx > fw + tolerance || fy > fh + tolerance) return false;
   if (!skin.alpha) return fx >= 0 && fy >= 0 && fx < fw && fy < fh;
   const { data, width, height } = skin.alpha;
-  for (let dy = -1; dy <= 1; dy++)
-    for (let dx = -1; dx <= 1; dx++) {
+  for (let dy = -tolerance; dy <= tolerance; dy++)
+    for (let dx = -tolerance; dx <= tolerance; dx++) {
       const x = Math.floor(fx) + dx;
       const y = Math.floor(fy) + dy;
       if (x < 0 || y < 0 || x >= fw || y >= fh) continue;

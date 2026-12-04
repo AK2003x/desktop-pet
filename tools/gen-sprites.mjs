@@ -32,6 +32,12 @@ const BASE_PALETTE = {
   tear: '#8fd3ff',
   rice: '#fbfbf7',
   nori: '#23382a',
+  pillow: '#f3f3f8',
+  pillowSh: '#d6d6e2',
+  blanket: '#7aa2e3',
+  blanketHi: '#9dbbf0',
+  blanketSh: '#5f86c7',
+  blanketDot: '#cfe0ff',
 };
 
 const SKINS = [
@@ -552,6 +558,8 @@ function outline(f, color) {
 }
 
 function drawChar(p, o) {
+  if (o.view === 'side') return drawSide(p, o);
+  if (o.view === 'lying') return drawLying(p, o);
   const f = new Frame();
   const dy = o.dy ?? 0;
   const T = 18 + dy;
@@ -563,6 +571,171 @@ function drawChar(p, o) {
   drawHead(f, p, H, { eyes: o.eyes ?? 'open', mouth: o.mouth ?? 'smile', blush: o.blush ?? 1, tear: o.tear });
   if (!armsBehindHead) drawArms(f, p, o.arms ?? 'down', T);
   drawFood(f, p, T, o.food);
+  outline(f, p.outline);
+  return f;
+}
+
+// ------------------------------------------------------------ side view (walk/run)
+
+/** Profile head facing right: hair sweeps back, one eye, small nose and ear. */
+function drawSideHead(f, p, H, hx, { eyes = 'open', mouth = 'smile' }) {
+  const X = (x) => x + hx;
+  const Y = (y) => y + H;
+  for (const [row, [x0, x1]] of Object.entries(HEAD_ROWS)) f.rect(X(x0), Y(+row), X(x1), Y(+row), p.skin);
+  f.rect(X(11), Y(17), X(20), Y(17), p.skinSh);
+  f.set(X(25), Y(12), p.skin);
+  f.set(X(25), Y(13), p.skinSh);
+
+  const hair = {
+    0: [11, 18],
+    1: [9, 20],
+    2: [8, 22],
+    3: [7, 23],
+    4: [6, 24],
+    5: [6, 24],
+    6: [6, 15],
+    7: [6, 13],
+    8: [6, 12],
+    9: [6, 11],
+    10: [6, 10],
+    11: [6, 9],
+    12: [7, 8],
+  };
+  for (const [row, [x0, x1]] of Object.entries(hair)) f.rect(X(x0), Y(+row), X(x1), Y(+row), p.hair);
+  f.set(X(15), Y(7), p.hair);
+  f.set(X(15), Y(8), p.hair);
+  f.rect(X(13), Y(1), X(16), Y(1), p.hairHi);
+  f.rect(X(10), Y(2), X(13), Y(2), p.hairHi);
+  f.rect(X(8), Y(3), X(10), Y(3), p.hairHi);
+  f.rect(X(17), Y(3), X(19), Y(3), p.hairHi);
+  // ear
+  f.rect(X(13), Y(10), X(14), Y(12), p.skin);
+  f.set(X(13), Y(11), p.skinSh);
+
+  if (eyes === 'determined') {
+    f.set(X(19), Y(8), p.hair);
+    f.set(X(20), Y(8), p.hair);
+    f.set(X(21), Y(9), p.hair);
+  } else f.rect(X(19), Y(8), X(21), Y(8), p.hair);
+  f.rect(X(20), Y(10), X(21), Y(12), p.eye);
+  f.set(X(20), Y(10), p.eyeHi);
+  f.rect(X(20), Y(13), X(21), Y(13), p.blush);
+  if (mouth === 'open') {
+    f.rect(X(22), Y(14), X(23), Y(14), p.mouth);
+    f.rect(X(22), Y(15), X(23), Y(15), p.tongue);
+  } else {
+    f.set(X(22), Y(15), p.mouth);
+    f.set(X(23), Y(14), p.mouth);
+  }
+}
+
+function drawSideLegs(f, p, kind, dy) {
+  const top = 24 + dy;
+  f.rect(12, top, 19, 26, p.pants);
+  f.set(17, top, p.cord);
+  f.set(17, top + 1, p.cord);
+  const leg = (rows, color) => rows.forEach(([y, x0, x1]) => f.rect(x0, y, x1, y, color));
+  const shoe = (y, x0, x1, dark) => {
+    f.rect(x0, y, x1, y + 1, dark ? p.shoeSh : p.shoe);
+    f.rect(x0, y + 1, x1, y + 1, p.shoeSh);
+  };
+  const frontLeg = [
+    [27, 16, 19],
+    [28, 17, 20],
+    [29, 18, 21],
+  ];
+  const backLeg = [
+    [27, 12, 15],
+    [28, 11, 14],
+    [29, 10, 13],
+  ];
+  switch (kind) {
+    case 'together':
+      leg([[27, 14, 17], [28, 14, 17], [29, 14, 17]], p.pants);
+      shoe(30, 14, 19, false);
+      break;
+    case 'strideA': // near leg forward
+      leg(backLeg, p.pantsSh);
+      shoe(30, 9, 13, true);
+      leg(frontLeg, p.pants);
+      shoe(30, 18, 23, false);
+      break;
+    case 'strideB': // near leg back
+      leg(frontLeg, p.pantsSh);
+      shoe(30, 18, 23, true);
+      leg(backLeg, p.pants);
+      shoe(30, 9, 13, false);
+      break;
+    case 'runA':
+      leg([[27, 11, 14], [28, 9, 12]], p.pantsSh);
+      shoe(28, 6, 10, true);
+      leg([[27, 16, 19], [28, 18, 21], [29, 19, 22]], p.pants);
+      shoe(30, 19, 25, false);
+      break;
+    case 'runB':
+      leg([[27, 16, 19], [28, 18, 21], [29, 19, 22]], p.pantsSh);
+      shoe(30, 19, 25, true);
+      leg([[27, 11, 14], [28, 9, 12]], p.pants);
+      shoe(28, 6, 10, false);
+      break;
+    default:
+      throw new Error(`unknown side legs ${kind}`);
+  }
+}
+
+function drawSideArm(f, p, kind, T) {
+  const put = (pts, c) => pts.forEach(([x, y]) => f.set(x, y, c));
+  const arms = {
+    fwd: { sleeve: [[15, T], [16, T], [16, T + 1], [17, T + 1]], skin: [[17, T + 2], [18, T + 2], [18, T + 3], [19, T + 3], [19, T + 4], [20, T + 4]] },
+    mid: { sleeve: [[15, T], [16, T], [15, T + 1], [16, T + 1]], skin: [[15, T + 2], [16, T + 2], [15, T + 3], [16, T + 3], [15, T + 4], [16, T + 4]], watch: [[15, T + 3], [16, T + 3]] },
+    back: { sleeve: [[15, T], [16, T], [14, T + 1], [15, T + 1]], skin: [[13, T + 2], [14, T + 2], [12, T + 3], [13, T + 3], [11, T + 4], [12, T + 4]] },
+    run: { sleeve: [[15, T], [16, T], [17, T]], skin: [[18, T + 1], [19, T + 1], [19, T + 2], [20, T + 2], [20, T + 1]] },
+  }[kind];
+  put(arms.sleeve, p.shirt);
+  put(arms.skin, p.skin);
+  if (arms.watch) put(arms.watch, p.watch);
+}
+
+function drawSide(p, o) {
+  const f = new Frame();
+  const dy = o.dy ?? 0;
+  const T = 18 + dy;
+  drawSideLegs(f, p, o.legs ?? 'together', dy);
+  f.rect(12, T, 19, T + 5, p.shirt);
+  f.rect(12, T + 1, 12, T + 5, p.shirtSh);
+  f.rect(12, T + 5, 19, T + 5, p.shirtSh);
+  f.rect(15, T, 16, T, p.skinSh);
+  drawSideHead(f, p, dy, o.lean ?? 0, { eyes: o.eyes, mouth: o.mouth });
+  drawSideArm(f, p, o.arm ?? 'mid', T);
+  outline(f, p.outline);
+  return f;
+}
+
+// --------------------------------------------------------------- lying (sleep)
+
+function drawLying(p, o) {
+  const f = new Frame();
+  const breathe = o.breathe ?? 0;
+  // pillow
+  f.rect(0, 24, 13, 30, p.pillow);
+  f.rect(1, 23, 12, 23, p.pillow);
+  f.rect(0, 30, 13, 30, p.pillowSh);
+  // head resting on the pillow (front view, eyes closed), drawn on a scratch frame and shifted
+  const head = new Frame();
+  drawHead(head, p, 0, { eyes: 'closed', mouth: 'sleep', blush: 1 });
+  for (let y = 0; y < FH; y++)
+    for (let x = 0; x < FW; x++) {
+      const c = head.get(x, y);
+      if (c) f.set(x - 6, y + 11, c);
+    }
+  // blanket tucked up to the chin, rising and falling with each breath
+  const top = 21 - breathe;
+  f.rect(15, top + 1, 31, 31, p.blanket);
+  f.rect(14, top + 2, 14, 31, p.blanket);
+  f.rect(16, top, 30, top, p.blanketHi);
+  f.rect(15, 31, 31, 31, p.blanketSh);
+  for (let y = top + 3; y < 31; y += 3)
+    for (let x = 17 + (Math.floor(y / 3) % 2) * 2; x < 31; x += 4) f.set(x, y, p.blanketDot);
   outline(f, p.outline);
   return f;
 }
@@ -579,20 +752,20 @@ const ANIMATIONS = [
     name: 'walk',
     fps: 8,
     frames: [
-      { legs: 'stepA', arms: 'swingB' },
-      { dy: 1 },
-      { legs: 'stepB', arms: 'swingA' },
-      { dy: 1 },
+      { view: 'side', legs: 'strideA', arm: 'back' },
+      { view: 'side', legs: 'together', arm: 'mid', dy: 1 },
+      { view: 'side', legs: 'strideB', arm: 'fwd' },
+      { view: 'side', legs: 'together', arm: 'mid', dy: 1 },
     ],
   },
   {
     name: 'run',
     fps: 12,
     frames: [
-      { legs: 'runA', arms: 'swingB', eyes: 'determined', mouth: 'open' },
-      { dy: 1, eyes: 'determined', mouth: 'open' },
-      { legs: 'runB', arms: 'swingA', eyes: 'determined', mouth: 'open' },
-      { dy: 1, eyes: 'determined', mouth: 'open' },
+      { view: 'side', legs: 'runA', arm: 'run', lean: 1, eyes: 'determined', mouth: 'open' },
+      { view: 'side', legs: 'together', arm: 'run', lean: 1, dy: 1, eyes: 'determined', mouth: 'open' },
+      { view: 'side', legs: 'runB', arm: 'run', lean: 1, eyes: 'determined', mouth: 'open' },
+      { view: 'side', legs: 'together', arm: 'run', lean: 1, dy: 1, eyes: 'determined', mouth: 'open' },
     ],
   },
   {
@@ -608,10 +781,7 @@ const ANIMATIONS = [
   {
     name: 'sleep',
     fps: 1.2,
-    frames: [
-      { dy: 3, headDy: 1, legs: 'sit', eyes: 'closed', mouth: 'sleep' },
-      { dy: 3, headDy: 2, legs: 'sit', eyes: 'closed', mouth: 'sleep' },
-    ],
+    frames: [{ view: 'lying' }, { view: 'lying', breathe: 1 }],
   },
   {
     name: 'fall',

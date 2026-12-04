@@ -1,4 +1,5 @@
 import type { CursorMode } from '../shared/settings';
+import type { Side } from './displays';
 import {
   FULL_NEEDS,
   LOW_THRESHOLD,
@@ -7,6 +8,7 @@ import {
   lowestNeed,
   petNeeds,
   playNeeds,
+  sanitizeNeeds,
   type Needs,
 } from './needs';
 import { FLOOR_ID, anyOfWindow, findLanding, segmentAt, type Surface } from './surfaces';
@@ -38,6 +40,23 @@ export interface World {
   needsEnabled: boolean;
   needsRate: number;
   rng: () => number;
+  /** Other pets on the same display, for greetings, spacing and tag. */
+  others?: Pet[];
+  /** Whether walking/flying off this screen edge at height y leads to another display. */
+  exitAt?: (side: Side, y: number) => boolean;
+}
+
+/** Everything needed to recreate a pet on another display. */
+export interface PetSnapshot {
+  id: string;
+  name: string;
+  skin: string;
+  needs: Needs;
+  state: PetState;
+  facing: 1 | -1;
+  vx: number;
+  vy: number;
+  bubble: { text: string; ttl: number } | null;
 }
 
 export const PHYSICS = {
@@ -52,6 +71,7 @@ export const PHYSICS = {
   bounceMin: 950,
   hardLanding: 550,
   dropChance: 0.35,
+  exitChance: 0.5,
 } as const;
 
 const DURATIONS: Partial<Record<PetState, [number, number]>> = {
@@ -74,8 +94,10 @@ const NAG_TEXT: Record<keyof Needs, string> = {
   fun: "I'm bored…",
 };
 
+const GREETINGS = ['Hi!', 'Hey you!', 'Yo!', 'Hello!', 'Oh, hi!'];
 const NAG_COOLDOWN = 90;
 const BUSY_STATES: ReadonlySet<PetState> = new Set(['dragged', 'fall']);
+const SOCIAL_STATES: ReadonlySet<PetState> = new Set(['idle', 'walk', 'sit']);
 
 export interface PetInit {
   id: string;
@@ -108,6 +130,14 @@ export class Pet {
   effects: PetEffect[] = [];
   width: number;
   height: number;
+  /** Set while deliberately walking off a screen edge towards another display. */
+  leaving: Side | null = null;
+  /** Set once the pet has left this display; the overlay hands it over and removes it. */
+  exited: Side | null = null;
+  /** Pet id being chased in a game of tag; null means the cursor. */
+  chaseTarget: string | null = null;
+  greetCooldown = 8;
+  private nudgeCooldown = 0;
   private nagCooldown = 20;
 
   constructor(init: PetInit) {
@@ -119,6 +149,29 @@ export class Pet {
     this.width = init.width;
     this.height = init.height;
     this.needs = { ...(init.needs ?? FULL_NEEDS) };
+  }
+
+  static fromSnapshot(s: PetSnapshot, x: number, y: number, width: number, height: number): Pet {
+    const p = new Pet({ id: s.id, name: s.name, skin: s.skin, x, y, width, height, needs: sanitizeNeeds(s.needs) });
+    p.facing = s.facing === -1 ? -1 : 1;
+    p.vx = Number.isFinite(s.vx) ? s.vx : 0;
+    p.vy = Number.isFinite(s.vy) ? s.vy : 0;
+    p.bubble = s.bubble;
+    return p;
+  }
+
+  snapshot(): PetSnapshot {
+    return {
+      id: this.id,
+      name: this.name,
+      skin: this.skin,
+      needs: { ...this.needs },
+      state: this.state,
+      facing: this.facing,
+      vx: this.vx,
+      vy: this.vy,
+      bubble: this.bubble ? { ...this.bubble } : null,
+    };
   }
 
   /** Animation name to play; skins fall back through resolveAnimation(). */
@@ -133,6 +186,8 @@ export class Pet {
   setState(state: PetState, rng: () => number = Math.random): void {
     this.state = state;
     this.stateTime = 0;
+    this.leaving = null;
+    if (state !== 'chase') this.chaseTarget = null;
     const d = DURATIONS[state];
     this.stateDuration = d ? d[0] + (d[1] - d[0]) * rng() : Infinity;
   }
@@ -150,13 +205,15 @@ export class Pet {
     const dt = Math.min(Math.max(dtRaw, 0), 0.1);
     this.stateTime += dt;
     this.nagCooldown = Math.max(0, this.nagCooldown - dt);
+    this.greetCooldown = Math.max(0, this.greetCooldown - dt);
+    this.nudgeCooldown = Math.max(0, this.nudgeCooldown - dt);
     if (this.bubble) {
       this.bubble.ttl -= dt;
       if (this.bubble.ttl <= 0) this.bubble = null;
     }
     if (w.needsEnabled) this.needs = decayNeeds(this.needs, dt / 3600, this.state === 'sleep', w.needsRate);
 
-    if (this.state === 'dragged') return;
+    if (this.exited || this.state === 'dragged') return;
     if (this.state === 'fall') {
       this.updateAir(dt, w);
       return;
@@ -171,7 +228,7 @@ export class Pet {
       case 'walk':
       case 'run':
         this.moveAlong(dt, w, (this.state === 'run' ? PHYSICS.runSpeed : PHYSICS.walkSpeed) * w.speed, 'wander');
-        if ((this.state as PetState) !== 'fall' && this.stateTime >= this.stateDuration) this.decide(w);
+        if (this.grounded && !this.leaving && this.stateTime >= this.stateDuration) this.decide(w);
         break;
       case 'chase':
         this.updateChase(dt, w);
@@ -189,7 +246,10 @@ export class Pet {
         if (this.stateTime >= this.stateDuration) this.decide(w);
     }
 
-    this.maybeChase(w);
+    if (this.grounded && !this.leaving) {
+      this.socialize(w);
+      this.maybeChaseCursor(w);
+    }
   }
 
   // ------------------------------------------------------------------ ground
@@ -213,8 +273,10 @@ export class Pet {
     if (this.surfaceId === null) return false;
     if (this.surfaceId === FLOOR_ID) {
       this.y = w.height;
-      const m = this.width * 0.32;
-      this.x = Math.min(Math.max(this.x, m), Math.max(m, w.width - m));
+      if (!this.leaving) {
+        const m = this.width * 0.32;
+        this.x = Math.min(Math.max(this.x, m), Math.max(m, w.width - m));
+      }
       return true;
     }
     const any = anyOfWindow(w.surfaces, this.surfaceId);
@@ -233,11 +295,23 @@ export class Pet {
     const [lo, hi] = this.footMargin(seg, w);
     let nx = this.x + this.facing * speed * dt;
     if (nx < lo || nx > hi) {
-      const screenEdge = this.facing < 0 ? seg.x1 <= 0.5 : seg.x2 >= w.width - 0.5;
+      const side: Side = this.facing < 0 ? 'left' : 'right';
+      const screenEdge = side === 'left' ? seg.x1 <= 0.5 : seg.x2 >= w.width - 0.5;
+      // Walk off the screen edge onto a neighbouring display.
+      if (
+        screenEdge &&
+        mode === 'wander' &&
+        (this.leaving === side || (w.exitAt?.(side, this.y) && w.rng() < PHYSICS.exitChance))
+      ) {
+        this.leaving = side;
+        this.x = nx;
+        if (this.x < 0 || this.x > w.width) this.exited = side;
+        return;
+      }
       const onWindow = seg.windowId !== FLOOR_ID;
       if (onWindow && !screenEdge) {
         const wantsDown =
-          mode === 'chase' ? w.cursor !== null && w.cursor.y > this.y + 10 : w.rng() < PHYSICS.dropChance;
+          mode === 'chase' ? this.chaseTargetY(w) > this.y + 10 : w.rng() < PHYSICS.dropChance;
         if (wantsDown) {
           this.hopOff(seg, speed);
           return;
@@ -262,10 +336,48 @@ export class Pet {
     this.state = 'fall';
     this.stateTime = 0;
     this.stateDuration = Infinity;
+    this.leaving = null;
+    this.chaseTarget = null;
+  }
+
+  // ------------------------------------------------------------------ chasing
+
+  private targetPet(w: World): Pet | null {
+    if (!this.chaseTarget) return null;
+    return w.others?.find((o) => o.id === this.chaseTarget && o !== this) ?? null;
+  }
+
+  private chaseTargetY(w: World): number {
+    return this.chaseTarget ? (this.targetPet(w)?.y ?? this.y) : (w.cursor?.y ?? this.y);
   }
 
   private updateChase(dt: number, w: World): void {
-    if (!w.cursor || w.cursorMode === 'off' || this.stateTime >= this.stateDuration) {
+    if (this.stateTime >= this.stateDuration) {
+      this.setState('idle', w.rng);
+      return;
+    }
+    if (this.chaseTarget) {
+      const target = this.targetPet(w);
+      if (!target || !target.grounded || target.surfaceId !== this.surfaceId) {
+        this.setState('idle', w.rng);
+        return;
+      }
+      const dx = target.x - this.x;
+      if (Math.abs(dx) < this.width * 0.45) {
+        this.facing = dx >= 0 ? 1 : -1;
+        target.facing = dx >= 0 ? -1 : 1;
+        this.setState('happy', w.rng);
+        target.setState('happy', w.rng);
+        target.say('Hey!', 2);
+        this.say('Tag!', 2);
+        this.greetCooldown = target.greetCooldown = 30;
+        return;
+      }
+      this.facing = dx > 0 ? 1 : -1;
+      this.moveAlong(dt, w, PHYSICS.runSpeed * w.speed, 'chase');
+      return;
+    }
+    if (!w.cursor || w.cursorMode === 'off') {
       this.setState('idle', w.rng);
       return;
     }
@@ -279,10 +391,37 @@ export class Pet {
     this.moveAlong(dt, w, PHYSICS.runSpeed * w.speed, 'chase');
   }
 
-  private maybeChase(w: World): void {
+  private maybeChaseCursor(w: World): void {
     if (w.cursorMode !== 'always' || !w.cursor) return;
-    if (this.state !== 'idle' && this.state !== 'walk' && this.state !== 'sit') return;
+    if (!SOCIAL_STATES.has(this.state)) return;
     if (Math.abs(w.cursor.x - this.x) > 60) this.setState('chase', w.rng);
+  }
+
+  /** Greet nearby pets, and step aside instead of standing inside each other. */
+  private socialize(w: World): void {
+    if (!w.others?.length || !SOCIAL_STATES.has(this.state)) return;
+    for (const o of w.others) {
+      if (o === this || !o.grounded || o.surfaceId !== this.surfaceId) continue;
+      const dx = o.x - this.x;
+      const dist = Math.abs(dx);
+      if (dist > this.width * 0.8) continue;
+      if (this.greetCooldown <= 0 && o.greetCooldown <= 0 && SOCIAL_STATES.has(o.state)) {
+        this.facing = dx >= 0 ? 1 : -1;
+        o.facing = dx >= 0 ? -1 : 1;
+        this.setState('happy', w.rng);
+        o.setState('happy', w.rng);
+        this.say(GREETINGS[Math.floor(w.rng() * GREETINGS.length) % GREETINGS.length], 2.5);
+        this.greetCooldown = o.greetCooldown = 45 + w.rng() * 45;
+        return;
+      }
+      if (dist < this.width * 0.3 && this.state !== 'walk' && this.nudgeCooldown <= 0) {
+        this.facing = dx > 0 ? -1 : dx < 0 ? 1 : w.rng() < 0.5 ? 1 : -1;
+        this.setState('walk', w.rng);
+        this.stateDuration = 0.8 + w.rng() * 0.8;
+        this.nudgeCooldown = 3;
+        return;
+      }
+    }
   }
 
   // --------------------------------------------------------------------- air
@@ -296,11 +435,25 @@ export class Pet {
 
     const m = this.width * 0.3;
     if (this.x < m) {
-      this.x = m;
-      this.vx = Math.abs(this.vx) * PHYSICS.wallBounce;
+      if (w.exitAt?.('left', this.y)) {
+        if (this.x < 0) {
+          this.exited = 'left';
+          return;
+        }
+      } else {
+        this.x = m;
+        this.vx = Math.abs(this.vx) * PHYSICS.wallBounce;
+      }
     } else if (this.x > w.width - m) {
-      this.x = w.width - m;
-      this.vx = -Math.abs(this.vx) * PHYSICS.wallBounce;
+      if (w.exitAt?.('right', this.y)) {
+        if (this.x > w.width) {
+          this.exited = 'right';
+          return;
+        }
+      } else {
+        this.x = w.width - m;
+        this.vx = -Math.abs(this.vx) * PHYSICS.wallBounce;
+      }
     }
     if (this.y - this.height < 0 && this.vy < 0) {
       this.y = this.height;
@@ -356,7 +509,10 @@ export class Pet {
       }
       if (n.hunger < LOW_THRESHOLD || n.fun < LOW_THRESHOLD) add('sad', 2.5);
     }
-    if (w.cursorMode === 'sometimes' && w.cursor) add('chase', 1.2);
+    const cursorChase = w.cursorMode === 'sometimes' && w.cursor ? 1.2 : 0;
+    const playmates = (w.others ?? []).filter((o) => o !== this && o.grounded && o.surfaceId === this.surfaceId);
+    const tagChase = playmates.length && this.greetCooldown <= 0 ? 0.8 : 0;
+    add('chase', cursorChase + tagChase);
 
     const total = weights.reduce((t, [, v]) => t + Math.max(0, v), 0);
     let r = rng() * total;
@@ -370,6 +526,9 @@ export class Pet {
     }
     if (pick === 'walk' || pick === 'run') this.facing = rng() < 0.5 ? 1 : -1;
     this.setState(pick, rng);
+    if (pick === 'chase' && rng() * (cursorChase + tagChase) < tagChase) {
+      this.chaseTarget = playmates[Math.floor(rng() * playmates.length) % playmates.length].id;
+    }
 
     if (w.needsEnabled && this.nagCooldown <= 0) {
       const low = lowestNeed(n);
@@ -389,6 +548,7 @@ export class Pet {
     this.state = 'dragged';
     this.stateTime = 0;
     this.stateDuration = Infinity;
+    this.leaving = null;
   }
 
   dragTo(x: number, y: number): void {

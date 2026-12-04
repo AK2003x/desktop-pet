@@ -8,9 +8,18 @@ use core_graphics::window::{
     kCGWindowOwnerPID,
 };
 
-use super::WinRect;
+use crate::geometry::RawRect;
 
 type Dict = CFDictionary<CFString, CFType>;
+
+// kCGEventSourceStateCombinedSessionState / kCGAnyInputEventType
+const COMBINED_SESSION_STATE: i32 = 0;
+const ANY_INPUT_EVENT: u32 = u32::MAX;
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGEventSourceSecondsSinceLastEventType(source_state: i32, event_type: u32) -> f64;
+}
 
 fn number(dict: &Dict, key: CFStringRef) -> Option<f64> {
     let key = unsafe { CFString::wrap_under_get_rule(key) };
@@ -30,9 +39,9 @@ fn bounds(dict: &Dict) -> Option<(f64, f64, f64, f64)> {
     Some((get("X")?, get("Y")?, get("Width")?, get("Height")?))
 }
 
-/// On-screen normal windows (layer 0) in front-to-back order, excluding our own.
-/// CoreGraphics reports bounds in points with a top-left origin on the main display.
-pub fn list_windows(origin_x: f64, origin_y: f64, scale: f64) -> Vec<WinRect> {
+/// On-screen normal windows (layer 0) in front-to-back order, in points, excluding our own.
+/// CoreGraphics reports bounds with a top-left origin on the main display.
+pub fn list_windows() -> Vec<RawRect> {
     let mut out = Vec::new();
     let Some(list) = copy_window_info(
         kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
@@ -41,7 +50,6 @@ pub fn list_windows(origin_x: f64, origin_y: f64, scale: f64) -> Vec<WinRect> {
         return out;
     };
     let own_pid = std::process::id() as f64;
-    let (lx, ly) = (origin_x / scale, origin_y / scale);
 
     for item in list.iter() {
         let dict: Dict = unsafe { CFDictionary::wrap_under_get_rule(*item as CFDictionaryRef) };
@@ -54,20 +62,24 @@ pub fn list_windows(origin_x: f64, origin_y: f64, scale: f64) -> Vec<WinRect> {
         if number(&dict, unsafe { kCGWindowAlpha }).unwrap_or(1.0) < 0.1 {
             continue;
         }
-        let Some((x, y, w, h)) = bounds(&dict) else {
+        let Some((x, y, width, height)) = bounds(&dict) else {
             continue;
         };
-        if w < 80.0 || h < 40.0 {
+        if width < 80.0 || height < 40.0 {
             continue;
         }
         let id = number(&dict, unsafe { kCGWindowNumber }).unwrap_or(0.0) as u64;
-        out.push(WinRect {
+        out.push(RawRect {
             id,
-            x: x - lx,
-            y: y - ly,
-            width: w,
-            height: h,
+            x,
+            y,
+            width,
+            height,
         });
     }
     out
+}
+
+pub fn idle_seconds() -> f64 {
+    unsafe { CGEventSourceSecondsSinceLastEventType(COMBINED_SESSION_STATE, ANY_INPUT_EVENT) }
 }

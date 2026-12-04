@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ReminderScheduler, formatCountdown, type ReminderSettings } from './reminders';
+import { AWAY_MS, ReminderScheduler, formatCountdown, type ReminderSettings } from './reminders';
 
 const MIN = 60_000;
 const cfg = (over: Partial<ReminderSettings> = {}): ReminderSettings => ({
@@ -52,5 +52,42 @@ describe('ReminderScheduler', () => {
   it('formats countdowns', () => {
     expect(formatCountdown(25 * MIN)).toBe('25:00');
     expect(formatCountdown(61_500)).toBe('1:02');
+  });
+
+  it('pauses while the user is away and restarts fresh on return', () => {
+    const s = new ReminderScheduler();
+    s.configure(cfg(), 0);
+    expect(s.tick(40 * MIN, AWAY_MS)).toEqual([]);
+    expect(s.isAway).toBe(true);
+    expect(s.tick(90 * MIN, 60 * MIN)).toEqual([]);
+    expect(s.tick(91 * MIN, 1000)).toEqual([]);
+    expect(s.isAway).toBe(false);
+    expect(s.nextDue('break')).toBe(141 * MIN);
+  });
+
+  it('keeps the pomodoro running while away', () => {
+    const s = new ReminderScheduler();
+    s.configure(cfg({ break: { enabled: false, intervalMin: 50 } }), 0);
+    s.startPomodoro(0);
+    expect(s.tick(25 * MIN, AWAY_MS * 2).map((e) => e.kind)).toEqual(['pomodoro-work']);
+  });
+
+  it('restores schedule and pomodoro after a restart', () => {
+    const a = new ReminderScheduler();
+    a.configure(cfg(), 0);
+    a.startPomodoro(0);
+    const saved = JSON.parse(JSON.stringify(a.serialize()));
+
+    const b = new ReminderScheduler();
+    b.configure(cfg(), 10 * MIN);
+    b.restore(saved, 10 * MIN);
+    expect(b.nextDue('break')).toBe(50 * MIN);
+    expect(b.pomodoroRemaining(10 * MIN)).toBe(15 * MIN);
+
+    const c = new ReminderScheduler();
+    c.configure(cfg(), 200 * MIN);
+    c.restore(saved, 200 * MIN);
+    expect(c.nextDue('break')).toBe(250 * MIN);
+    c.restore(null, 0);
   });
 });

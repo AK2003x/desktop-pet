@@ -18,10 +18,18 @@ export interface ReminderSettings {
 
 type Periodic = 'break' | 'water';
 const MIN = 60_000;
+/** After this much keyboard/mouse inactivity the user is considered away (their break counts). */
+export const AWAY_MS = 5 * MIN;
+
+export interface SchedulerState {
+  next: Record<Periodic, number | null>;
+  pomodoro: { phase: 'work' | 'break'; endsAt: number } | null;
+}
 
 export class ReminderScheduler {
   private cfg: ReminderSettings | null = null;
   private next: Record<Periodic, number | null> = { break: null, water: null };
+  private away = false;
   pomodoro: { phase: 'work' | 'break'; endsAt: number } | null = null;
 
   configure(cfg: ReminderSettings, now: number): void {
@@ -56,12 +64,42 @@ export class ReminderScheduler {
     return this.pomodoro ? Math.max(0, this.pomodoro.endsAt - now) : null;
   }
 
-  tick(now: number): ReminderEvent[] {
+  get isAway(): boolean {
+    return this.away;
+  }
+
+  serialize(): SchedulerState {
+    return { next: { ...this.next }, pomodoro: this.pomodoro ? { ...this.pomodoro } : null };
+  }
+
+  /** Restore after a restart. Reminders that came due while the app was closed restart their interval. */
+  restore(state: SchedulerState | null | undefined, now: number): void {
+    if (!state || typeof state !== 'object') return;
+    for (const k of ['break', 'water'] as Periodic[]) {
+      const saved = state.next?.[k];
+      const interval = this.cfg?.[k].enabled ? this.cfg[k].intervalMin * MIN : null;
+      if (interval === null || typeof saved !== 'number' || !Number.isFinite(saved)) continue;
+      this.next[k] = saved > now && saved - now <= interval ? saved : now + interval;
+    }
+    const p = state.pomodoro;
+    if (p && (p.phase === 'work' || p.phase === 'break') && Number.isFinite(p.endsAt)) this.pomodoro = { ...p };
+  }
+
+  tick(now: number, idleMs = 0): ReminderEvent[] {
     const out: ReminderEvent[] = [];
     const cfg = this.cfg;
     if (!cfg) return out;
 
-    const due = (k: Periodic) => this.next[k] !== null && now >= (this.next[k] as number);
+    if (idleMs >= AWAY_MS) this.away = true;
+    else if (this.away) {
+      // Back from a break: start the periodic reminders fresh instead of firing a backlog.
+      this.away = false;
+      for (const k of ['break', 'water'] as Periodic[]) {
+        if (cfg[k].enabled) this.next[k] = now + cfg[k].intervalMin * MIN;
+      }
+    }
+
+    const due = (k: Periodic) => !this.away && this.next[k] !== null && now >= (this.next[k] as number);
     if (due('break')) {
       out.push({
         kind: 'break',

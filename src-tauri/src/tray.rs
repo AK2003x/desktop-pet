@@ -1,10 +1,10 @@
 use tauri::{
     menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
-    AppHandle, Emitter, Manager, Wry,
+    AppHandle, Manager, Wry,
 };
 
-use crate::OVERLAY;
+pub const TRAY_ID: &str = "main";
 
 /// Menu items whose text/state changes at runtime.
 pub struct TrayItems {
@@ -18,7 +18,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let add = MenuItem::with_id(app, "add-pet", "Add a pet", true, None::<&str>)?;
     let pomodoro = MenuItem::with_id(app, "pomodoro", "Start Pomodoro", true, None::<&str>)?;
     let hide = CheckMenuItem::with_id(app, "hide", "Hide pets", true, false, None::<&str>)?;
-    let monitor = MenuItem::with_id(app, "next-monitor", "Move to next display", true, None::<&str>)?;
+    let monitor = MenuItem::with_id(app, "next-monitor", "Move pets to next display", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Desktop Pet", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
@@ -29,12 +29,11 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     ];
     let menu = Menu::with_items(app, &items)?;
 
-    let builder = TrayIconBuilder::with_id("main")
+    TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("Desktop Pet")
         .menu(&menu)
         .show_menu_on_left_click(true)
-        .on_menu_event(|app, event| on_menu(app, event.id().as_ref()));
-    builder
+        .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
         .icon(tauri::include_image!("./icons/64x64.png"))
         .build(app)?;
 
@@ -55,12 +54,8 @@ fn on_menu(app: &AppHandle, id: &str) {
                 .try_state::<TrayItems>()
                 .and_then(|items| items.hide.is_checked().ok())
                 .unwrap_or(false);
-            if let Some(w) = app.get_webview_window(OVERLAY) {
-                let _ = if hidden { w.hide() } else { w.show() };
-            }
+            crate::set_overlays_hidden(app, hidden);
         }
-        other => {
-            let _ = app.emit_to(OVERLAY, "tray-action", other);
-        }
+        other => crate::emit_overlays(app, "tray-action", other.to_string()),
     }
 }

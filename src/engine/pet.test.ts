@@ -213,3 +213,91 @@ describe('Pet AI', () => {
     expect(p.bubble?.text).toBe("I'm hungry…");
   });
 });
+
+describe('Pet displays', () => {
+  it('walks off a screen edge that leads to another display', () => {
+    const p = makePet(W - 60, H);
+    const w = world({ exitAt: (side) => side === 'right', rng: seq(0.1) });
+    run(p, w, 1);
+    p.setState('walk');
+    p.stateDuration = 100;
+    p.facing = 1;
+    run(p, w, 3);
+    expect(p.exited).toBe('right');
+  });
+
+  it('still turns around at edges without a neighbour', () => {
+    const p = makePet(W - 60, H);
+    const w = world({ exitAt: (side) => side === 'left', rng: seq(0.1) });
+    run(p, w, 1);
+    p.setState('walk');
+    p.stateDuration = 100;
+    p.facing = 1;
+    run(p, w, 3);
+    expect(p.exited).toBeNull();
+    expect(p.facing).toBe(-1);
+  });
+
+  it('flies through an edge with a neighbour when thrown', () => {
+    const p = makePet(500, 300);
+    const w = world({ exitAt: () => true });
+    p.startDrag();
+    p.release(-2500, -100);
+    run(p, w, 1);
+    expect(p.exited).toBe('left');
+  });
+
+  it('round-trips through a snapshot', () => {
+    const p = makePet();
+    p.needs.hunger = 42;
+    p.facing = -1;
+    p.say('hello', 2);
+    const q = Pet.fromSnapshot(JSON.parse(JSON.stringify(p.snapshot())), 10, 20, 96, 96);
+    expect([q.id, q.needs.hunger, q.facing, q.bubble?.text, q.x, q.y]).toEqual(['p', 42, -1, 'hello', 10, 20]);
+  });
+});
+
+describe('Pet social behaviour', () => {
+  function pair(gap: number) {
+    const a = new Pet({ id: 'a', name: 'A', skin: 's', x: 400, y: H, width: 96, height: 96 });
+    const b = new Pet({ id: 'b', name: 'B', skin: 's', x: 400 + gap, y: H, width: 96, height: 96 });
+    const pets = [a, b];
+    const w = world({ others: pets, rng: seq(0.5) });
+    for (const p of pets) {
+      p.surfaceId = 0;
+      p.setState('idle');
+      p.stateDuration = 100;
+    }
+    return { a, b, w };
+  }
+
+  it('greets a nearby pet and faces it', () => {
+    const { a, b, w } = pair(60);
+    a.greetCooldown = b.greetCooldown = 0;
+    a.update(1 / 60, w);
+    expect(a.state).toBe('happy');
+    expect(b.state).toBe('happy');
+    expect(a.facing).toBe(1);
+    expect(b.facing).toBe(-1);
+    expect(a.bubble).toBeTruthy();
+    expect(a.greetCooldown).toBeGreaterThan(30);
+  });
+
+  it('steps aside when standing inside another pet', () => {
+    const { a, b, w } = pair(10);
+    a.greetCooldown = b.greetCooldown = 100;
+    a.update(1 / 60, w);
+    expect(a.state).toBe('walk');
+    expect(a.facing).toBe(-1);
+  });
+
+  it('plays tag and catches the other pet', () => {
+    const { a, b, w } = pair(300);
+    a.greetCooldown = b.greetCooldown = 100;
+    a.setState('chase');
+    a.chaseTarget = 'b';
+    for (let i = 0; i < 240 && a.state === 'chase'; i++) a.update(1 / 60, w);
+    expect(a.state).toBe('happy');
+    expect(b.bubble?.text).toBe('Hey!');
+  });
+});
