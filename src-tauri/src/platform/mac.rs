@@ -23,7 +23,7 @@ fn bounds(dict: &Dict) -> Option<(f64, f64, f64, f64)> {
     let b: Dict =
         unsafe { CFDictionary::wrap_under_get_rule(value.as_CFTypeRef() as CFDictionaryRef) };
     let get = |k: &'static str| {
-        b.find(&CFString::from_static_string(k))
+        b.find(CFString::from_static_string(k))
             .and_then(|v| v.downcast::<CFNumber>())
             .and_then(|n| n.to_f64())
     };
