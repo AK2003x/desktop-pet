@@ -12,11 +12,14 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
   return core.invoke<T>(cmd, args);
 }
 
-/** Listen for an app-wide event (Tauri) or a same-origin broadcast (browser preview). */
+/**
+ * Listen for an event sent to this window or to every window (Tauri), or a same-origin broadcast
+ * (browser preview). Tauri's global listen() would also receive other windows' events.
+ */
 export async function on<T>(event: string, cb: (payload: T) => void): Promise<Unlisten> {
   if (isTauri) {
-    const ev = await import('@tauri-apps/api/event');
-    return ev.listen<T>(event, (e) => cb(e.payload));
+    const w = await import('@tauri-apps/api/webviewWindow');
+    return w.getCurrentWebviewWindow().listen<T>(event, (e) => cb(e.payload));
   }
   const handler = (e: MessageEvent) => {
     if (e.data?.type === event) cb(e.data.payload as T);
